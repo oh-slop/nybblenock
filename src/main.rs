@@ -125,7 +125,12 @@ fn repl() -> ExitCode {
         
         let mut vm = Vm::new(&arena, &asm_result.code, subject);
         match vm.run() {
-            Ok(result) => println!("=> {}", pretty(&arena, result)),
+            Ok(result) => {
+                println!("=> {}", pretty(&arena, result));
+                if let Some(idx) = result.arena_index() {
+                    arena.dec_rc(idx);
+                }
+            }
             Err(e) => println!("! {:?}", e),
         }
         println!();

@@ -126,6 +126,9 @@ pub fn run_test(test: &TestCase) -> TestResult {
         Err(e) => return TestResult::ParseError(e),
     };
     
+    // Track input for cleanup - parse returns owned nouns for cells
+    let input_idx = input.arena_index();
+    
     // Assemble code
     let asm_result = match asm::assemble(&arena, &test.code) {
         Ok(r) => r,
@@ -136,17 +139,26 @@ pub fn run_test(test: &TestCase) -> TestResult {
     let mut vm = Vm::new(&arena, &asm_result.code, input);
     let result = vm.run();
     
-    match (&test.expected, result) {
+    // Helper to clean up owned nouns
+    fn cleanup(arena: &Arena, noun: crate::noun::Noun) {
+        if let Some(idx) = noun.arena_index() {
+            arena.dec_rc(idx);
+        }
+    }
+
+    let test_result = match (&test.expected, result) {
         (Expected::Noun(expected_str), Ok(actual)) => {
             let actual_str = parse::pretty(&arena, actual);
             // Parse expected and compare
             let arena2 = Arena::new();
             match parse::parse(&arena2, expected_str) {
-                Ok(_expected_noun) => {
+                Ok(expected_noun) => {
                     // Compare string representations for now
                     // (proper comparison would need shared arena)
                     let expected_pretty = expected_str.split_whitespace().collect::<Vec<_>>().join(" ");
                     let actual_pretty = actual_str.split_whitespace().collect::<Vec<_>>().join(" ");
+                    cleanup(&arena, actual);
+                    cleanup(&arena2, expected_noun);
                     if expected_pretty == actual_pretty {
                         TestResult::Pass
                     } else {
@@ -156,7 +168,10 @@ pub fn run_test(test: &TestCase) -> TestResult {
                         }
                     }
                 }
-                Err(e) => TestResult::ParseError(e),
+                Err(e) => {
+                    cleanup(&arena, actual);
+                    TestResult::ParseError(e)
+                }
             }
         }
         (Expected::Error(expected_err), Err(actual_err)) => {
@@ -177,12 +192,21 @@ pub fn run_test(test: &TestCase) -> TestResult {
             }
         }
         (Expected::Error(expected), Ok(actual)) => {
+            let actual_str = parse::pretty(&arena, actual);
+            cleanup(&arena, actual);
             TestResult::Fail {
                 expected: format!("! {}", expected),
-                actual: parse::pretty(&arena, actual),
+                actual: actual_str,
             }
         }
+    };
+    
+    // Clean up input (owned from parse)
+    if let Some(idx) = input_idx {
+        arena.dec_rc(idx);
     }
+    
+    test_result
 }
 
 #[cfg(test)]

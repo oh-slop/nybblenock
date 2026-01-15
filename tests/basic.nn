@@ -1,0 +1,91 @@
+# Basic tests for nybble nock
+
+# Identity
+42
+/1
+42
+
+# Literal
+0
+99
+99
+
+# Increment
+5
++
+6
+
+# Duplicate and cons
+5
+[ ]
+[5 5]
+
+# Let (reverse cons)
+5
+[ 1 .]
+[1 5]
+
+# Exchange
+5
+[ 1 . ]
+[1 5]
+
+# Read head
+[1 2]
+/2
+1
+
+# Read tail
+[1 2]
+/3
+2
+
+# Deep read
+[[1 2] [3 4]]
+/7
+4
+
+# Cell predicate - cell
+[1 2]
+^?
+0
+
+# Cell predicate - atom
+42
+^?
+1
+
+# Equality - same
+42
+[ ]=
+0
+
+# Equality - different
+42
+[ 99 ]=
+1
+
+# Conditional - true branch
+99
+[ 0 ]?{ 't' }{ 'f' }
+116
+
+# Conditional - false branch
+99
+[ 1 ]?{ 't' }{ 'f' }
+102
+
+# Nested conditional (true path)
+1
+[ 0 ]?{ 'a' }{ [ ]?{ 'b' }{ 'c' } }
+97
+
+# Error: increment non-atom
+[1 2]
++
+! AtomExpected
+
+# Error: crash
+0
+!0
+! Crash

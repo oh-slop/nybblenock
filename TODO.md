@@ -20,8 +20,6 @@
 
 **Remaining:** Large atom *literals* (>4 bytes / >32 bits) need assembler support to allocate indirect atoms. Currently 5+ char strings fail at assembly time.
 
-**Future work (SPEC.md):** Use demand-zeroed anonymous mmap for the 4MB arena so it's just virtual memory until touched.
-
 ### 2. Formula literal syntax `(foo bar)`
 
 Not implemented. Needed for storing compiled code as data.

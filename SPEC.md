@@ -334,6 +334,7 @@ Operators in order of complexity:
 ### Future Work
 - [ ] Niche-optimized small atoms (compact_str style)
 - [ ] Escape analysis for pin allocations
+- [ ] Demand-zeroed anonymous mmap for arena (virtual memory until touched)
 - [ ] JIT compilation
 - [ ] Jet matching
 - [ ] Async `\x` sys calls

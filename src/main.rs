@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
-use nybblenock::test_format::{parse_tests, run_test, TestResult};
+use nybblenock::test_format::{parse_tests, run_test_with_trace, TestResult};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -17,11 +17,14 @@ fn main() -> ExitCode {
         return repl();
     }
     
+    let trace = args.iter().any(|a| a == "--trace");
+    let paths: Vec<&String> = args[1..].iter().filter(|a| *a != "--trace").collect();
+    
     let mut total = 0;
     let mut passed = 0;
     let mut failed = 0;
     
-    for path in &args[1..] {
+    for path in paths {
         let content = match fs::read_to_string(path) {
             Ok(c) => c,
             Err(e) => {
@@ -35,18 +38,24 @@ fn main() -> ExitCode {
         
         for test in &tests {
             total += 1;
-            match run_test(test) {
+            match run_test_with_trace(test, trace) {
                 TestResult::Pass => {
                     passed += 1;
                     println!("  ✓ line {}", test.line_num);
                 }
-                TestResult::Fail { expected, actual } => {
+                TestResult::Fail { expected, actual, trace: trace_log } => {
                     failed += 1;
                     println!("  ✗ line {}", test.line_num);
                     println!("    input: {}", test.input.replace('\n', "\\n"));
                     println!("    code:  {}", test.code.replace('\n', "\\n"));
                     println!("    expected: {}", expected);
                     println!("    actual:   {}", actual);
+                    if let Some(log) = trace_log {
+                        println!("    trace:");
+                        for line in log {
+                            println!("      {}", line);
+                        }
+                    }
                 }
                 TestResult::AsmError(e) => {
                     failed += 1;

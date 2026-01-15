@@ -112,13 +112,18 @@ fn read_section(lines: &[(usize, &str)], i: &mut usize) -> String {
 #[derive(Debug)]
 pub enum TestResult {
     Pass,
-    Fail { expected: String, actual: String },
+    Fail { expected: String, actual: String, trace: Option<Vec<String>> },
     AsmError(asm::AsmError),
     ParseError(parse::ParseError),
 }
 
-/// Run a single test case.
+/// Run a single test case with optional tracing.
 pub fn run_test(test: &TestCase) -> TestResult {
+    run_test_with_trace(test, false)
+}
+
+/// Run a single test case, optionally recording execution trace.
+pub fn run_test_with_trace(test: &TestCase, trace: bool) -> TestResult {
     use crate::arena::NounRef;
     
     // Parse input noun
@@ -138,7 +143,11 @@ pub fn run_test(test: &TestCase) -> TestResult {
     
     // Run VM
     let mut vm = Vm::new(&arena, &asm_result.code, input);
+    if trace {
+        vm.enable_trace();
+    }
     let result = vm.run();
+    let trace_data = vm.get_trace().map(|t| t.to_vec());
 
     match (&test.expected, result) {
         (Expected::Noun(expected_str), Ok(actual_ref)) => {
@@ -158,6 +167,7 @@ pub fn run_test(test: &TestCase) -> TestResult {
                         TestResult::Fail {
                             expected: expected_str.clone(),
                             actual: actual_str,
+                            trace: trace_data,
                         }
                     }
                 }
@@ -172,6 +182,7 @@ pub fn run_test(test: &TestCase) -> TestResult {
                 TestResult::Fail {
                     expected: format!("! {}", expected_err),
                     actual: format!("! {:?}", actual_err),
+                    trace: trace_data,
                 }
             }
         }
@@ -179,6 +190,7 @@ pub fn run_test(test: &TestCase) -> TestResult {
             TestResult::Fail {
                 expected: expected.clone(),
                 actual: format!("! {:?}", actual_err),
+                trace: trace_data,
             }
         }
         (Expected::Error(expected), Ok(actual_ref)) => {
@@ -186,6 +198,7 @@ pub fn run_test(test: &TestCase) -> TestResult {
             TestResult::Fail {
                 expected: format!("! {}", expected),
                 actual: actual_str,
+                trace: trace_data,
             }
         }
     }

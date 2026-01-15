@@ -46,6 +46,9 @@ impl StackNoun {
     }
 }
 
+/// Maximum iterations before panic (prevents infinite loops)
+const MAX_ITERATIONS: usize = 1_000_000;
+
 /// A running VM instance.
 pub struct Vm<'a> {
     arena: &'a Arena,
@@ -53,6 +56,8 @@ pub struct Vm<'a> {
     /// Simple-encoded program (u64 words)
     code: &'a [u64],
     pc: usize,
+    /// Execution trace (if tracing enabled)
+    trace: Option<Vec<String>>,
 }
 
 impl Drop for Vm<'_> {
@@ -82,20 +87,54 @@ impl<'a> Vm<'a> {
             stack: vec![StackNoun::borrowed(subject)],
             code,
             pc: 0,
+            trace: None,
         }
+    }
+
+    /// Enable tracing - records each instruction and stack state.
+    pub fn enable_trace(&mut self) {
+        self.trace = Some(Vec::new());
+    }
+
+    /// Get the trace (if enabled).
+    pub fn get_trace(&self) -> Option<&[String]> {
+        self.trace.as_deref()
     }
 
     /// Run until completion or error.
     /// Returns an owned NounRef.
     pub fn run(&mut self) -> Result<NounRef<'a>, VmError> {
+        let mut iterations = 0;
         loop {
+            iterations += 1;
+            if iterations > MAX_ITERATIONS {
+                panic!("VM exceeded {} iterations (infinite loop?)", MAX_ITERATIONS);
+            }
+
             let instr = self.fetch();
+            
+            // Record trace before execution
+            if self.trace.is_some() {
+                self.record_trace(instr);
+            }
+
             if instr.op == Op::Read && instr.imm == 0 {
                 // /0 = return
                 let entry = self.pop_entry()?;
                 return Ok(entry.to_ref(self.arena).into_owned());
             }
             self.execute(instr)?;
+        }
+    }
+
+    fn record_trace(&mut self, instr: Instr) {
+        use crate::parse::pretty;
+        let stack_str: Vec<String> = self.stack.iter()
+            .map(|e| pretty(self.arena, e.noun))
+            .collect();
+        let trace_line = format!("{:?}({}) | {}", instr.op, instr.imm, stack_str.join(" | "));
+        if let Some(ref mut trace) = self.trace {
+            trace.push(trace_line);
         }
     }
 
@@ -142,7 +181,16 @@ impl<'a> Vm<'a> {
                 
                 // Run nested VM (code is 'static, no lifetime issues)
                 let mut nested = Vm::new(self.arena, code, subject_entry.noun);
+                if self.trace.is_some() {
+                    nested.enable_trace();
+                }
                 let result = nested.run()?;
+                // Merge nested trace
+                if let (Some(our_trace), Some(nested_trace)) = (&mut self.trace, nested.get_trace()) {
+                    our_trace.push("  --- nested VM ---".to_string());
+                    our_trace.extend(nested_trace.iter().map(|s| format!("  {}", s)));
+                    our_trace.push("  --- end nested ---".to_string());
+                }
                 
                 // Clean up our refs
                 drop(formula_entry.to_ref(self.arena));
@@ -252,7 +300,7 @@ impl<'a> Vm<'a> {
         Ok(())
     }
 
-    fn call_formula(&self, formula: Noun, subject: Noun) -> Result<Noun, VmError> {
+    fn call_formula(&mut self, formula: Noun, subject: Noun) -> Result<Noun, VmError> {
         // Formula must be an indirect atom containing bytecode
         let formula_idx = formula.arena_index()
             .ok_or(VmError::CellExpected(formula))?;
@@ -264,7 +312,17 @@ impl<'a> Vm<'a> {
         
         // Run nested VM (code is 'static, no lifetime issues)
         let mut nested = Vm::new(self.arena, code, subject);
-        Ok(nested.run()?.into_noun())
+        if self.trace.is_some() {
+            nested.enable_trace();
+        }
+        let result = nested.run()?.into_noun();
+        // Merge nested trace
+        if let (Some(our_trace), Some(nested_trace)) = (&mut self.trace, nested.get_trace()) {
+            our_trace.push("  --- !x nested VM ---".to_string());
+            our_trace.extend(nested_trace.iter().map(|s| format!("  {}", s)));
+            our_trace.push("  --- end !x nested ---".to_string());
+        }
+        Ok(result)
     }
 
     fn deep_equal(&self, a: Noun, b: Noun) -> bool {

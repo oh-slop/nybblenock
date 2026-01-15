@@ -1,0 +1,76 @@
+# Formula evaluation tests
+
+# Basic formula: increment twice
+5
+[ (+ +) ]*
+7
+
+# Formula that returns literal
+99
+[ (42) ]*
+42
+
+# Formula that reads subject
+[1 2]
+[ (/2) ]*
+1
+
+# Formula that reads tail
+[1 2]
+[ (/3) ]*
+2
+
+# !x call syntax - run formula at /2 of subject
+# Subject: [formula value], formula returns /3 (the value)
+99
+[ (/3) . ] !2
+99
+
+# !x with formula that returns literal
+0
+[ (42) . ] !2
+42
+
+# !x with increment formula
+# Subject becomes [formula 5], formula must read /3 to get 5
+5
+[ (/3 +) . ] !2
+6
+
+# !x with double increment
+3
+[ (/3 + +) . ] !2
+5
+
+# Increment loop: increment n until it equals target
+# Subject: [formula [n target]]
+# Formula: if n == target, return n, else recurse with n+1
+#
+# /2 = formula
+# /3 = [n target]
+# /6 = n
+# /7 = target
+#
+# Note: to compare /6 and /7, we need [ /6 . /7 ]= 
+# because /x reads from TOS, so we dup, read, swap, read, compare
+
+# Base case test: n already equals target
+[0 0]
+[ ([ [ /6 . /7 ]= ]?{ /6 }{ /6 }) . ] !2
+0
+
+# Another base case: 5 == 5
+[5 5]
+[ ([ [ /6 . /7 ]= ]?{ /6 }{ /6 }) . ] !2
+5
+
+# Simple increment without recursion: 0 != 5, return n+1
+[0 5]
+[ ([ [ /6 . /7 ]= ]?{ /6 }{ /6 + }) . ] !2
+1
+
+# Full recursion: increment 0 until it equals 3
+# Formula: if /6 == /7 return /6, else build [formula [/6+1 /7]] and !2
+[0 3]
+[ ([ [ /6 . /7 ]= ]?{ /6 }{ [ /2 . [ /6 + . /7 ] ] !2 }) . ] !2
+3

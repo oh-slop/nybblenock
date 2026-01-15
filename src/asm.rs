@@ -24,6 +24,8 @@ enum Token {
     Op(Op),
     OpenBrace,   // {
     CloseBrace,  // }
+    OpenParen,   // ( - formula literal start
+    CloseParen,  // ) - formula literal end
     Literal(Literal),
     Eof,
 }
@@ -32,7 +34,7 @@ enum Token {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Literal {
     Imm(u32),
-    /// Arena index for indirect atom
+    /// Arena index for indirect atom (strings, formulas, etc.)
     Indirect(u32),
 }
 
@@ -177,6 +179,14 @@ fn tokenize(arena: &Arena, input: &str) -> Result<Vec<Token>, AsmError> {
                 tokens.push(Token::Op(Op::Lit));
                 tokens.push(Token::Literal(Literal::Imm(n)));
             }
+            '(' => {
+                chars.next();
+                tokens.push(Token::OpenParen);
+            }
+            ')' => {
+                chars.next();
+                tokens.push(Token::CloseParen);
+            }
             _ => return Err(AsmError::UnexpectedChar(c)),
         }
     }
@@ -259,6 +269,108 @@ fn parse_string(arena: &Arena, chars: &mut std::iter::Peekable<std::str::Chars>)
 }
 
 /// Convert tokens to instructions, resolving brace jumps.
+/// Parse a formula literal (between parens). Returns (code, atoms, end_index).
+fn parse_formula<'a>(
+    arena: &'a Arena,
+    tokens: &[Token],
+    start: usize,
+) -> Result<(Vec<Instr>, Vec<NounRef<'a>>, usize), AsmError> {
+    let mut instrs: Vec<Instr> = Vec::new();
+    let mut atoms: Vec<NounRef<'a>> = Vec::new();
+    let mut i = start;
+    let mut brace_stack: Vec<usize> = Vec::new();
+
+    
+    while i < tokens.len() {
+        match &tokens[i] {
+            Token::OpenParen => {
+                // Nested formula
+                i += 1;
+                let (formula_code, formula_atoms, end_idx) = 
+                    parse_formula(arena, tokens, i)?;
+                i = end_idx;
+                
+                let bytecode: Vec<u8> = formula_code.iter()
+                    .flat_map(|instr| instr.to_simple().to_le_bytes())
+                    .collect();
+                let idx = arena.alloc_indirect_atom(&bytecode);
+                
+                let noun = Noun::from_arena(idx);
+                instrs.push(Instr::new(Op::Lit, noun.0));
+                atoms.push(NounRef::owned(arena, noun));
+                atoms.extend(formula_atoms);
+            }
+            Token::CloseParen => {
+                if !brace_stack.is_empty() {
+                    return Err(AsmError::UnmatchedBrace);
+                }
+                return Ok((instrs, atoms, i));
+            }
+            Token::Op(op) => {
+                let needs_imm = op.has_immediate();
+                let is_if = *op == Op::If;
+                let is_then = *op == Op::Then;
+                
+                let imm = if needs_imm && !is_if && !is_then {
+                    i += 1;
+                    match tokens.get(i) {
+                        Some(Token::Literal(Literal::Imm(n))) => *n,
+                        _ => return Err(AsmError::UnexpectedEof),
+                    }
+                } else {
+                    0
+                };
+                
+                let instr_idx = instrs.len();
+                instrs.push(Instr::new(*op, imm));
+                
+                if is_if || is_then {
+                    i += 1;
+                    match tokens.get(i) {
+                        Some(Token::CloseBrace) => {
+                            let if_instr = brace_stack.pop()
+                                .ok_or(AsmError::UnmatchedBrace)?;
+                            let jump_dist = instrs.len() - if_instr - 1;
+                            instrs[if_instr].imm = jump_dist as u32;
+                            
+                            i += 1;
+                            if tokens.get(i) != Some(&Token::OpenBrace) {
+                                return Err(AsmError::UnmatchedBrace);
+                            }
+                            brace_stack.push(instr_idx);
+                        }
+                        Some(Token::OpenBrace) => {
+                            brace_stack.push(instr_idx);
+                        }
+                        _ => return Err(AsmError::UnmatchedBrace),
+                    }
+                }
+            }
+            Token::OpenBrace => return Err(AsmError::UnmatchedBrace),
+            Token::CloseBrace => {
+                let jump_instr = brace_stack.pop()
+                    .ok_or(AsmError::UnmatchedBrace)?;
+                let jump_dist = instrs.len() - jump_instr - 1;
+                instrs[jump_instr].imm = jump_dist as u32;
+            }
+            Token::Literal(lit) => {
+                match lit {
+                    Literal::Imm(n) => instrs.push(Instr::new(Op::Lit, *n)),
+                    Literal::Indirect(idx) => {
+                        let noun = Noun::from_arena(*idx);
+                        instrs.push(Instr::new(Op::Lit, noun.0));
+                        atoms.push(NounRef::owned(arena, noun));
+                    }
+                }
+            }
+            Token::Eof => return Err(AsmError::UnmatchedBrace),
+        }
+        i += 1;
+    }
+    
+    Err(AsmError::UnmatchedBrace)
+}
+
 fn parse_tokens<'a>(arena: &'a Arena, tokens: &[Token]) -> Result<(Vec<Instr>, Vec<NounRef<'a>>), AsmError> {
     let mut instrs: Vec<Instr> = Vec::new();
     let mut atoms: Vec<NounRef<'a>> = Vec::new();
@@ -340,6 +452,27 @@ fn parse_tokens<'a>(arena: &'a Arena, tokens: &[Token]) -> Result<(Vec<Instr>, V
                         atoms.push(NounRef::owned(arena, noun));
                     }
                 }
+            }
+            Token::OpenParen => {
+                // Formula literal: recursively parse until CloseParen
+                i += 1;
+                let (formula_code, formula_atoms, end_idx) = 
+                    parse_formula(arena, tokens, i)?;
+                i = end_idx;
+                
+                // Store bytecode as indirect atom
+                let bytecode: Vec<u8> = formula_code.iter()
+                    .flat_map(|instr| instr.to_simple().to_le_bytes())
+                    .collect();
+                let idx = arena.alloc_indirect_atom(&bytecode);
+                
+                let noun = Noun::from_arena(idx);
+                instrs.push(Instr::new(Op::Lit, noun.0));
+                atoms.push(NounRef::owned(arena, noun));
+                atoms.extend(formula_atoms);
+            }
+            Token::CloseParen => {
+                return Err(AsmError::UnmatchedBrace); // Unexpected close paren
             }
             Token::Eof => break,
         }
@@ -458,5 +591,30 @@ mod tests {
     #[test]
     fn test_asm_cellp() {
         assert_eq!(run("^?", 42).unwrap(), Noun::NO); // atom -> 1
+    }
+
+    #[test]
+    fn test_asm_formula_literal() {
+        // (+ +) is a formula that increments twice
+        let arena = Arena::new();
+        let asm_result = assemble(&arena, "(+ +)").expect("asm");
+        // Should produce a single Lit instruction with an arena ref
+        assert_eq!(asm_result.code.len(), 1);
+        let instr = Instr::from_simple(asm_result.code[0]);
+        assert_eq!(instr.op, Op::Lit);
+        // The immediate should be an arena reference (bit 31 set)
+        assert!(instr.imm & 0x8000_0000 != 0);
+        
+        // Verify the bytecode content
+        let idx = instr.imm & 0x7FFF_FFFF;
+        let bytecode = arena.get_indirect_atom(idx).expect("bytecode");
+        // Should be 2 u64s (Inc, Inc)
+        assert_eq!(bytecode.len(), 16); // 2 * 8 bytes
+        
+        // Decode and check
+        let inc1 = u64::from_le_bytes(bytecode[0..8].try_into().unwrap());
+        let inc2 = u64::from_le_bytes(bytecode[8..16].try_into().unwrap());
+        assert_eq!(Instr::from_simple(inc1).op, Op::Inc);
+        assert_eq!(Instr::from_simple(inc2).op, Op::Inc);
     }
 }

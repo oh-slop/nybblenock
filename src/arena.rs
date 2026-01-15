@@ -10,7 +10,7 @@
 //! - FreeSlot: { 0, 0, prev, next }
 
 use crate::noun::Noun;
-use std::cell::{Ref, RefCell};
+use std::cell::RefCell;
 
 /// Slots per 16KB page
 pub const SLOTS_PER_PAGE: u32 = 1024;
@@ -38,7 +38,7 @@ pub struct IndirectAtomSlot {
     pub rc: u32,
     pub hash: u32,
     pub len: u32,   // length in bytes
-    pub ptr: u32,   // offset into atom_data buffer
+    pub ptr: u32,   // offset into global atom buffer
 }
 
 #[derive(Clone, Copy)]
@@ -62,8 +62,118 @@ struct ArenaInner {
     cell_free_head: u32,
     /// Free list head for atoms (slot 0 of page 1)
     atom_free_head: u32,
-    /// Buffer for large atom data
-    atom_data: Vec<u8>,
+}
+
+/// Size of the global atom buffer (128 MB)
+const ATOM_BUFFER_SIZE: usize = 128 * 1024 * 1024;
+
+/// Global atom buffer - allocated once, carved up for indirect atoms.
+/// Atoms are interned here permanently.
+static ATOM_BUFFER: std::sync::OnceLock<AtomBuffer> = std::sync::OnceLock::new();
+
+struct AtomBuffer {
+    /// Base pointer of the buffer (never changes)
+    base: *mut u8,
+    /// Mutex protecting the bump allocator state
+    state: std::sync::Mutex<AtomBufferState>,
+}
+
+struct AtomBufferState {
+    /// Next offset to allocate from
+    next_offset: usize,
+    /// Set for deduplication (stores offsets, not pointers)
+    interned: std::collections::HashMap<u64, (u32, u32)>, // hash -> (offset, len)
+}
+
+// SAFETY: AtomBuffer only hands out &'static [u8] (immutable) references
+// to already-written regions, and mutations only happen under the mutex
+// to regions that haven't been handed out yet.
+unsafe impl Send for AtomBuffer {}
+unsafe impl Sync for AtomBuffer {}
+
+impl AtomBuffer {
+    fn new() -> Self {
+        // Allocate the buffer
+        let boxed = vec![0u8; ATOM_BUFFER_SIZE].into_boxed_slice();
+        let leaked: &'static mut [u8] = Box::leak(boxed);
+        let base = leaked.as_mut_ptr();
+        AtomBuffer {
+            base,
+            state: std::sync::Mutex::new(AtomBufferState {
+                next_offset: 0,
+                interned: std::collections::HashMap::new(),
+            }),
+        }
+    }
+
+    /// Intern bytes, returning (offset, len) for storage in IndirectAtomSlot.
+    /// The offset is relative to base pointer.
+    /// Allocations are 8-byte aligned to allow casting to &[u64].
+    fn intern(&self, bytes: &[u8]) -> (u32, u32) {
+        let len = bytes.len();
+        assert!(len <= u32::MAX as usize, "atom too large");
+        
+        // Simple hash for dedup lookup
+        let hash = Self::hash_bytes(bytes);
+        
+        let mut state = self.state.lock().unwrap();
+        
+        // Check if already interned
+        if let Some(&(offset, existing_len)) = state.interned.get(&hash) {
+            // Verify it's actually the same bytes (hash collision check)
+            let existing = self.get_slice(offset, existing_len);
+            if existing == bytes {
+                return (offset, existing_len);
+            }
+        }
+        
+        // Align offset to 8 bytes for u64 access
+        let offset = (state.next_offset + 7) & !7;
+        assert!(offset + len <= ATOM_BUFFER_SIZE, "atom buffer exhausted");
+        
+        // Write the bytes
+        // SAFETY: We hold the mutex, and this region hasn't been handed out yet
+        unsafe {
+            let ptr = self.base.add(offset);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+        }
+        
+        // Update state (next allocation starts after this one)
+        state.next_offset = offset + len;
+        state.interned.insert(hash, (offset as u32, len as u32));
+        
+        (offset as u32, len as u32)
+    }
+
+    /// Reconstruct a slice from offset and length.
+    /// SAFETY: The slice must have been previously allocated via intern().
+    fn get_slice(&self, offset: u32, len: u32) -> &'static [u8] {
+        unsafe {
+            let ptr = self.base.add(offset as usize);
+            std::slice::from_raw_parts(ptr, len as usize)
+        }
+    }
+
+    fn hash_bytes(bytes: &[u8]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+fn atom_buffer() -> &'static AtomBuffer {
+    ATOM_BUFFER.get_or_init(AtomBuffer::new)
+}
+
+/// Intern an indirect atom, returning (offset, len) for the slot.
+fn intern_atom(bytes: &[u8]) -> (u32, u32) {
+    atom_buffer().intern(bytes)
+}
+
+/// Get an interned atom slice from offset and length.
+fn get_interned_atom(offset: u32, len: u32) -> &'static [u8] {
+    atom_buffer().get_slice(offset, len)
 }
 
 /// A reference to a noun with borrow/own tracking.
@@ -173,7 +283,6 @@ impl Arena {
                 slots,
                 cell_free_head: 0,
                 atom_free_head: SLOTS_PER_PAGE,
-                atom_data: Vec::with_capacity(64 * 1024),
             }),
         }
     }
@@ -218,15 +327,16 @@ impl Arena {
 
     /// Allocate an indirect atom for bytes that don't fit in 31 bits.
     pub fn alloc_indirect_atom(&self, bytes: &[u8]) -> u32 {
+        // Intern the bytes in the global buffer
+        let (ptr, len) = intern_atom(bytes);
+        
         let mut inner = self.inner.borrow_mut();
         let index = inner.alloc_atom_slot();
-        let ptr = inner.atom_data.len() as u32;
-        inner.atom_data.extend_from_slice(bytes);
         inner.slots[index as usize] = Slot {
             atom: IndirectAtomSlot {
                 rc: 1,
                 hash: 0, // TODO: compute hash
-                len: bytes.len() as u32,
+                len,
                 ptr,
             },
         };
@@ -252,7 +362,7 @@ impl Arena {
     }
 
     /// Get an indirect atom's bytes.
-    pub fn get_indirect_atom(&self, index: u32) -> Option<Ref<'_, [u8]>> {
+    pub fn get_indirect_atom(&self, index: u32) -> Option<&'static [u8]> {
         if self.is_cell_index(index) {
             return None;
         }
@@ -265,9 +375,7 @@ impl Arena {
             if slot.atom.rc == 0 {
                 return None; // free slot
             }
-            let start = slot.atom.ptr as usize;
-            let end = start + slot.atom.len as usize;
-            Some(Ref::map(inner, |i| &i.atom_data[start..end]))
+            Some(get_interned_atom(slot.atom.ptr, slot.atom.len))
         }
     }
 
@@ -329,7 +437,7 @@ impl ArenaInner {
                     }
                 } else {
                     // Indirect atom - just free the slot
-                    // (atom_data is leaked for now)
+                    // (bytes are interned globally and live forever)
                     self.free_atom_slot(index);
                 }
             }

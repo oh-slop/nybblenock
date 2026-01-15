@@ -64,11 +64,14 @@ impl Drop for Vm<'_> {
     }
 }
 
-/// Convert bytecode (from indirect atom) to code slice.
-fn bytecode_to_code(bytecode: &[u8]) -> Vec<u64> {
-    bytecode.chunks_exact(8)
-        .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap()))
-        .collect()
+/// Convert bytecode to code slice.
+/// For &'static [u8], returns &'static [u64] without copying.
+fn bytecode_to_code(bytecode: &[u8]) -> &[u64] {
+    // SAFETY: bytecode came from the atom buffer which is aligned,
+    // and was written as u64s (see asm.rs formula compilation)
+    let (prefix, code, suffix) = unsafe { bytecode.align_to::<u64>() };
+    assert!(prefix.is_empty() && suffix.is_empty(), "bytecode misaligned");
+    code
 }
 
 impl<'a> Vm<'a> {
@@ -132,15 +135,13 @@ impl<'a> Vm<'a> {
                 let formula_idx = formula_entry.noun.arena_index()
                     .ok_or(VmError::CellExpected(formula_entry.noun))?;
                 
-                // Copy bytecode to release borrow before creating nested VM
-                let code = {
-                    let bytecode = self.arena.get_indirect_atom(formula_idx)
-                        .ok_or(VmError::CellExpected(formula_entry.noun))?;
-                    bytecode_to_code(&bytecode)
-                };
+                // Get bytecode as &'static [u8], convert to &'static [u64]
+                let bytecode = self.arena.get_indirect_atom(formula_idx)
+                    .ok_or(VmError::CellExpected(formula_entry.noun))?;
+                let code = bytecode_to_code(bytecode);
                 
-                // Run nested VM
-                let mut nested = Vm::new(self.arena, &code, subject_entry.noun);
+                // Run nested VM (code is 'static, no lifetime issues)
+                let mut nested = Vm::new(self.arena, code, subject_entry.noun);
                 let result = nested.run()?;
                 
                 // Clean up our refs
@@ -256,15 +257,13 @@ impl<'a> Vm<'a> {
         let formula_idx = formula.arena_index()
             .ok_or(VmError::CellExpected(formula))?;
         
-        // Copy bytecode to release the borrow before creating nested VM
-        let code = {
-            let bytecode = self.arena.get_indirect_atom(formula_idx)
-                .ok_or(VmError::CellExpected(formula))?;
-            bytecode_to_code(&bytecode)
-        };
+        // Get bytecode as &'static, convert to &'static [u64]
+        let bytecode = self.arena.get_indirect_atom(formula_idx)
+            .ok_or(VmError::CellExpected(formula))?;
+        let code = bytecode_to_code(bytecode);
         
-        // Run nested VM - extract noun since NounRef can't outlive local code
-        let mut nested = Vm::new(self.arena, &code, subject);
+        // Run nested VM (code is 'static, no lifetime issues)
+        let mut nested = Vm::new(self.arena, code, subject);
         Ok(nested.run()?.into_noun())
     }
 

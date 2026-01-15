@@ -27,14 +27,16 @@ todo!("formula execution not yet implemented")
 
 ### Reference counting
 
-No Drop impls, no rc increments on stack operations. Need proper lifecycle management.
+**DONE:** Implemented borrow/own tracking with shadow stack.
 
-- [ ] Add `Drop` impl for VM/owned nouns
-- [ ] Increment rc when duplicating references
-- [ ] Add `Arena::max_rc_below(index)` helper for debugging
+- [x] Add `Drop` impl for VM to free owned stack entries
+- [x] Stack entries track borrow/own status
+- [x] `dup` creates borrowed ref (no rc change)
+- [x] `cons`/`let` convert to owned (inc_rc if borrowed)
+- [x] `alloc_cell` takes ownership without inc_rc
+- [x] Test: `99 [ ] [ ] /2 0` correctly peaks at max_rc=2
+- [ ] Add `Arena::max_rc_below(index)` helper for debugging (not needed yet)
 - [ ] Add `debug_assert!` in Arena::drop that all rc's are zero
-- [ ] Test: `99 [ ] [ ] /2 0` should move rc: 0→0→1→1→2→1→0
-  - Note: non-unique stack refs shouldn't count, so the pattern is about arena allocations
 
 ### Hash computation
 

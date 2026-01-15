@@ -156,6 +156,8 @@ impl Arena {
     }
 
     /// Allocate a new cell, returns arena index.
+    /// Allocate a cell. Takes ownership of car and cdr refs (does NOT inc_rc them).
+    /// Caller must ensure car/cdr refs are owned.
     pub fn alloc_cell(&self, car: Noun, cdr: Noun) -> u32 {
         let mut inner = self.inner.borrow_mut();
         let index = inner.alloc_cell_slot();
@@ -167,13 +169,8 @@ impl Arena {
                 cdr: cdr.0,
             },
         };
-        // Increment refcounts of children
-        if let Some(i) = car.arena_index() {
-            inner.inc_rc(i);
-        }
-        if let Some(i) = cdr.arena_index() {
-            inner.inc_rc(i);
-        }
+        // Note: we take ownership of car/cdr refs, so no inc_rc here.
+        // When cell is freed, dec_rc will be called on children.
         index
     }
 
@@ -246,6 +243,11 @@ impl Arena {
     pub fn max_rc(&self) -> u32 {
         self.inner.borrow().max_rc()
     }
+
+    /// Count allocated cells (rc > 0) for debugging.
+    pub fn allocated_cells(&self) -> usize {
+        self.inner.borrow().allocated_cells()
+    }
 }
 
 impl ArenaInner {
@@ -306,6 +308,27 @@ impl ArenaInner {
             }
         }
         max
+    }
+
+    fn allocated_cells(&self) -> usize {
+        let mut count = 0;
+        for (i, slot) in self.slots.iter().enumerate() {
+            // Skip free list sentinels and atom pages
+            if i == 0 || i == SLOTS_PER_PAGE as usize {
+                continue;
+            }
+            // Only count cell pages (even pages)
+            let page = i / SLOTS_PER_PAGE as usize;
+            if page % 2 != 0 {
+                continue;
+            }
+            unsafe {
+                if slot.cell.rc > 0 {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     fn alloc_cell_slot(&mut self) -> u32 {

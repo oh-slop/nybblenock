@@ -66,39 +66,68 @@ struct ArenaInner {
     atom_data: Vec<u8>,
 }
 
-/// A handle to a noun that decrements refcount on drop.
-pub struct NounHandle<'a> {
+/// A reference to a noun with borrow/own tracking.
+/// Owned refs decrement rc on drop.
+pub struct NounRef<'a> {
     arena: &'a Arena,
     noun: Noun,
+    owned: bool,
 }
 
-impl<'a> NounHandle<'a> {
-    pub fn new(arena: &'a Arena, noun: Noun) -> Self {
-        // Increment refcount if arena ref
-        if let Some(idx) = noun.arena_index() {
-            arena.inc_rc(idx);
-        }
-        NounHandle { arena, noun }
+impl<'a> NounRef<'a> {
+    /// Create a ref with explicit ownership flag.
+    pub fn new(arena: &'a Arena, noun: Noun, owned: bool) -> Self {
+        NounRef { arena, noun, owned }
     }
 
-    /// Get the underlying noun without consuming the handle.
+    /// Create a borrowed ref (no rc change).
+    pub fn borrow(arena: &'a Arena, noun: Noun) -> Self {
+        NounRef { arena, noun, owned: false }
+    }
+
+    /// Create an owned ref (no rc change - caller already owns it).
+    pub fn owned(arena: &'a Arena, noun: Noun) -> Self {
+        NounRef { arena, noun, owned: true }
+    }
+
+    /// Create a ref to an immediate (no rc needed, so ownership irrelevant).
+    pub fn imm(arena: &'a Arena, value: u32) -> Self {
+        NounRef { arena, noun: Noun::imm(value), owned: false }
+    }
+
+    /// Take the noun, marking self as borrowed so drop won't dec_rc.
+    fn take_noun(&mut self) -> Noun {
+        self.owned = false;
+        self.noun
+    }
+
+    /// Convert to owned, incrementing rc if currently borrowed.
+    pub fn into_owned(mut self) -> Self {
+        if !self.owned {
+            if let Some(idx) = self.noun.arena_index() {
+                self.arena.inc_rc(idx);
+            }
+        }
+        NounRef { arena: self.arena, noun: self.take_noun(), owned: true }
+    }
+
+    /// Get the noun.
     pub fn noun(&self) -> Noun {
         self.noun
     }
 
-    /// Consume the handle and return the noun without decrementing refcount.
-    /// Caller takes ownership of the refcount.
-    pub fn into_noun(self) -> Noun {
-        let noun = self.noun;
-        std::mem::forget(self);
-        noun
+    /// Consume and return noun without running Drop.
+    pub fn into_noun(mut self) -> Noun {
+        self.take_noun()
     }
 }
 
-impl Drop for NounHandle<'_> {
+impl Drop for NounRef<'_> {
     fn drop(&mut self) {
-        if let Some(idx) = self.noun.arena_index() {
-            self.arena.dec_rc(idx);
+        if self.owned {
+            if let Some(idx) = self.noun.arena_index() {
+                self.arena.dec_rc(idx);
+            }
         }
     }
 }
@@ -158,19 +187,23 @@ impl Arena {
     /// Allocate a new cell, returns arena index.
     /// Allocate a cell. Takes ownership of car and cdr refs (does NOT inc_rc them).
     /// Caller must ensure car/cdr refs are owned.
-    pub fn alloc_cell(&self, car: Noun, cdr: Noun) -> u32 {
+    /// Allocate a cell. Takes ownership of car and cdr NounRefs.
+    pub fn alloc_cell(&self, car: NounRef, cdr: NounRef) -> u32 {
+        // Convert to owned - this inc_rc's if they were borrowed
+        let mut car = car.into_owned();
+        let mut cdr = cdr.into_owned();
+        
         let mut inner = self.inner.borrow_mut();
         let index = inner.alloc_cell_slot();
         inner.slots[index as usize] = Slot {
             cell: CellSlot {
                 rc: 1,
                 hash: 0, // TODO: compute hash
-                car: car.0,
-                cdr: cdr.0,
+                car: car.take_noun().0,
+                cdr: cdr.take_noun().0,
             },
         };
-        // Note: we take ownership of car/cdr refs, so no inc_rc here.
-        // When cell is freed, dec_rc will be called on children.
+        // car/cdr are now borrowed (via take_noun), drop won't dec_rc
         index
     }
 
@@ -458,7 +491,10 @@ mod tests {
     #[test]
     fn test_alloc_cell() {
         let arena = Arena::new();
-        let idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
+        let idx = arena.alloc_cell(
+            NounRef::imm(&arena, 1),
+            NounRef::imm(&arena, 2),
+        );
         assert!(idx > 0);
         assert!(arena.is_cell_index(idx));
         let (car, cdr) = arena.get_cell(idx).unwrap();
@@ -469,8 +505,14 @@ mod tests {
     #[test]
     fn test_nested_cells() {
         let arena = Arena::new();
-        let inner = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
-        let outer = arena.alloc_cell(Noun::from_arena(inner), Noun::imm(3));
+        let inner = arena.alloc_cell(
+            NounRef::imm(&arena, 1),
+            NounRef::imm(&arena, 2),
+        );
+        let outer = arena.alloc_cell(
+            NounRef::owned(&arena, Noun::from_arena(inner)),
+            NounRef::imm(&arena, 3),
+        );
         
         let (car, cdr) = arena.get_cell(outer).unwrap();
         assert_eq!(cdr.as_immediate(), Some(3));
@@ -492,7 +534,10 @@ mod tests {
     #[test]
     fn test_is_cell() {
         let arena = Arena::new();
-        let cell_idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
+        let cell_idx = arena.alloc_cell(
+            NounRef::imm(&arena, 1),
+            NounRef::imm(&arena, 2),
+        );
         let atom_idx = arena.alloc_indirect_atom(b"big");
         
         assert!(arena.is_cell(Noun::from_arena(cell_idx)));
@@ -503,7 +548,10 @@ mod tests {
     #[test]
     fn test_refcount() {
         let arena = Arena::new();
-        let idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
+        let idx = arena.alloc_cell(
+            NounRef::imm(&arena, 1),
+            NounRef::imm(&arena, 2),
+        );
         assert_eq!(arena.max_rc(), 1);
         arena.inc_rc(idx);
         assert_eq!(arena.max_rc(), 2);
@@ -518,7 +566,10 @@ mod tests {
         let arena = Arena::new();
         // Allocate more than one page worth
         for i in 0..2000 {
-            let idx = arena.alloc_cell(Noun::imm(i), Noun::imm(i + 1));
+            let idx = arena.alloc_cell(
+                NounRef::borrow(&arena, Noun::imm(i)),
+                NounRef::borrow(&arena, Noun::imm(i + 1)),
+            );
             assert!(arena.is_cell_index(idx));
         }
     }

@@ -55,11 +55,22 @@ fn step(arena: &Arena, n: Noun, go_tail: bool) -> Result<Noun, TreeError> {
 mod tests {
     use super::*;
 
+    use crate::arena::NounRef;
+
     fn make_tree(arena: &Arena) -> Noun {
         // [[1 2] [3 4]]
-        let left = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
-        let right = arena.alloc_cell(Noun::imm(3), Noun::imm(4));
-        let root = arena.alloc_cell(Noun::from_arena(left), Noun::from_arena(right));
+        let left = arena.alloc_cell(
+            NounRef::borrow(arena, Noun::imm(1)),
+            NounRef::borrow(arena, Noun::imm(2)),
+        );
+        let right = arena.alloc_cell(
+            NounRef::borrow(arena, Noun::imm(3)),
+            NounRef::borrow(arena, Noun::imm(4)),
+        );
+        let root = arena.alloc_cell(
+            NounRef::owned(arena, Noun::from_arena(left)),
+            NounRef::owned(arena, Noun::from_arena(right)),
+        );
         Noun::from_arena(root)
     }
 

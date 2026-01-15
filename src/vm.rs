@@ -1,6 +1,6 @@
 //! Nybble Nock virtual machine.
 
-use crate::arena::Arena;
+use crate::arena::{Arena, NounRef};
 use crate::noun::Noun;
 use crate::op::{Instr, Op};
 use crate::tree;
@@ -39,46 +39,10 @@ impl StackNoun {
     }
 }
 
-/// Handle to a noun with arena ref for rc management.
-struct NounRef<'a> {
-    noun: Noun,
-    owned: bool,
-    arena: &'a Arena,
-}
-
-impl<'a> NounRef<'a> {
-    /// Create from a stack entry.
-    fn new(arena: &'a Arena, entry: StackNoun) -> Self {
-        NounRef { noun: entry.noun, owned: entry.owned, arena }
-    }
-
-    /// Convert to owned, incrementing rc if currently borrowed.
-    fn into_owned(self) -> Self {
-        if !self.owned {
-            if let Some(idx) = self.noun.arena_index() {
-                self.arena.inc_rc(idx);
-            }
-        }
-        let result = NounRef { noun: self.noun, owned: true, arena: self.arena };
-        std::mem::forget(self);
-        result
-    }
-
-    /// Consume without running Drop (transfer ownership out).
-    fn into_noun(self) -> Noun {
-        let noun = self.noun;
-        std::mem::forget(self);
-        noun
-    }
-}
-
-impl Drop for NounRef<'_> {
-    fn drop(&mut self) {
-        if self.owned {
-            if let Some(idx) = self.noun.arena_index() {
-                self.arena.dec_rc(idx);
-            }
-        }
+impl StackNoun {
+    /// Convert to NounRef for rc operations.
+    fn to_ref<'a>(self, arena: &'a Arena) -> NounRef<'a> {
+        NounRef::new(arena, self.noun, self.owned)
     }
 }
 
@@ -95,7 +59,7 @@ impl Drop for Vm<'_> {
     fn drop(&mut self) {
         // Create NounRefs to handle rc cleanup
         for entry in self.stack.drain(..) {
-            drop(NounRef::new(self.arena, entry));
+            drop(entry.to_ref(self.arena));
         }
     }
 }
@@ -119,7 +83,7 @@ impl<'a> Vm<'a> {
             if instr.op == Op::Read && instr.imm == 0 {
                 // /0 = return
                 let entry = self.pop_entry()?;
-                let noun_ref = NounRef::new(self.arena, entry).into_owned();
+                let noun_ref = entry.to_ref(self.arena).into_owned();
                 return Ok(noun_ref.into_noun());
             }
             self.execute(instr)?;
@@ -205,10 +169,10 @@ impl<'a> Vm<'a> {
                 // .] - cons in reverse: a b -- [b a]
                 let b_entry = self.pop_entry()?;
                 let a_entry = self.pop_entry()?;
-                // Convert to owned refs - alloc_cell takes ownership
-                let b_ref = NounRef::new(self.arena, b_entry).into_owned();
-                let a_ref = NounRef::new(self.arena, a_entry).into_owned();
-                let cell = self.arena.alloc_cell(b_ref.into_noun(), a_ref.into_noun());
+                // alloc_cell converts to owned and takes ownership
+                let b_ref = b_entry.to_ref(self.arena);
+                let a_ref = a_entry.to_ref(self.arena);
+                let cell = self.arena.alloc_cell(b_ref, a_ref);
                 self.push_owned(Noun::from_arena(cell));
             }
             Op::Call => {
@@ -234,10 +198,10 @@ impl<'a> Vm<'a> {
                 // ] - cons: a b -- [a b]
                 let b_entry = self.pop_entry()?;
                 let a_entry = self.pop_entry()?;
-                // Convert to owned refs - alloc_cell takes ownership
-                let b_ref = NounRef::new(self.arena, b_entry).into_owned();
-                let a_ref = NounRef::new(self.arena, a_entry).into_owned();
-                let cell = self.arena.alloc_cell(a_ref.into_noun(), b_ref.into_noun());
+                // alloc_cell converts to owned and takes ownership
+                let b_ref = b_entry.to_ref(self.arena);
+                let a_ref = a_entry.to_ref(self.arena);
+                let cell = self.arena.alloc_cell(a_ref, b_ref);
                 self.push_owned(Noun::from_arena(cell));
             }
             Op::Dup => {
@@ -312,7 +276,7 @@ impl<'a> Vm<'a> {
     /// Pop and discard with proper rc handling.
     fn pop_discard(&mut self) -> Result<(), VmError> {
         let entry = self.stack.pop().ok_or(VmError::StackUnderflow)?;
-        drop(NounRef::new(self.arena, entry));
+        drop(entry.to_ref(self.arena));
         Ok(())
     }
 
@@ -407,7 +371,10 @@ mod tests {
     fn test_read_cell() {
         // /2 - get car
         let arena = Arena::new();
-        let cell = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
+        let cell = arena.alloc_cell(
+            NounRef::imm(&arena, 1),
+            NounRef::imm(&arena, 2),
+        );
         let program = code(&[(Op::Read, 2)]);
         let mut vm = Vm::new(&arena, &program, Noun::from_arena(cell));
         assert_eq!(vm.run().unwrap(), Noun::imm(1));
@@ -416,7 +383,10 @@ mod tests {
     #[test]
     fn test_cellp_cell() {
         let arena = Arena::new();
-        let cell = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
+        let cell = arena.alloc_cell(
+            NounRef::imm(&arena, 1),
+            NounRef::imm(&arena, 2),
+        );
         let program = code(&[(Op::CellP, 0)]);
         let mut vm = Vm::new(&arena, &program, Noun::from_arena(cell));
         assert_eq!(vm.run().unwrap(), Noun::YES); // 0 = yes, is cell

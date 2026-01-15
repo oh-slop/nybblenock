@@ -3,7 +3,7 @@
 //! Format: [a b] for cells, decimal/hex for atoms.
 //! Multi-line with continuation indent.
 
-use crate::arena::Arena;
+use crate::arena::{Arena, NounRef};
 use crate::noun::Noun;
 use std::fmt::Write;
 
@@ -52,7 +52,10 @@ fn parse_cell(
         None => return Err(ParseError::UnmatchedBracket),
     }
     
-    let index = arena.alloc_cell(car, cdr);
+    let index = arena.alloc_cell(
+        NounRef::owned(arena, car),
+        NounRef::owned(arena, cdr),
+    );
     Ok(Noun::from_arena(index))
 }
 

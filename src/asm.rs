@@ -5,7 +5,7 @@
 //! - Literals: 123, 0x4A, 'ABC'
 //! - Bracket matching for ]?{ }{ } jump computation
 
-use crate::arena::{Arena, NounHandle};
+use crate::arena::{Arena, NounRef};
 use crate::noun::Noun;
 use crate::op::{Instr, Op};
 
@@ -40,7 +40,7 @@ enum Literal {
 pub struct AsmResult<'a> {
     pub code: Vec<u64>,
     /// Handles that keep indirect atoms alive
-    pub atoms: Vec<NounHandle<'a>>,
+    pub atoms: Vec<NounRef<'a>>,
 }
 
 /// Assemble sugar syntax to simple-encoded instructions.
@@ -259,9 +259,9 @@ fn parse_string(arena: &Arena, chars: &mut std::iter::Peekable<std::str::Chars>)
 }
 
 /// Convert tokens to instructions, resolving brace jumps.
-fn parse_tokens<'a>(arena: &'a Arena, tokens: &[Token]) -> Result<(Vec<Instr>, Vec<NounHandle<'a>>), AsmError> {
+fn parse_tokens<'a>(arena: &'a Arena, tokens: &[Token]) -> Result<(Vec<Instr>, Vec<NounRef<'a>>), AsmError> {
     let mut instrs: Vec<Instr> = Vec::new();
-    let mut atoms: Vec<NounHandle<'a>> = Vec::new();
+    let mut atoms: Vec<NounRef<'a>> = Vec::new();
     let mut i = 0;
     
     // Stack of instruction indices that need their jump distance filled in
@@ -336,8 +336,8 @@ fn parse_tokens<'a>(arena: &'a Arena, tokens: &[Token]) -> Result<(Vec<Instr>, V
                         // The noun representation: bit 31 set + index
                         let noun = Noun::from_arena(*idx);
                         instrs.push(Instr::new(Op::Lit, noun.0));
-                        // Track the handle to keep it alive
-                        atoms.push(NounHandle::new(arena, noun));
+                        // Track the ref to keep it alive (it's owned by the allocation)
+                        atoms.push(NounRef::owned(arena, noun));
                     }
                 }
             }

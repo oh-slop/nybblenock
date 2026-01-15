@@ -1,4 +1,5 @@
 pub mod noun;
+mod interner;
 pub mod arena;
 pub mod tree;
 pub mod parse;

@@ -594,6 +594,82 @@ mod tests {
     }
 
     #[test]
+    fn test_asm_run_formula() {
+        // [ (+ +) . ]* - dup subject, push formula, swap, run
+        // Should increment subject twice: 5 -> 7
+        let arena = Arena::new();
+        let asm_result = assemble(&arena, "[ (+ +) . ]*").expect("asm");
+        let mut vm = Vm::new(&arena, &asm_result.code, Noun::imm(5));
+        assert_eq!(vm.run().unwrap(), Noun::imm(7));
+    }
+
+    #[test]
+    fn test_asm_recursive_increment() {
+        // Test recursion: increment n until it equals 5
+        // 
+        // Step 1: Test building [formula n]
+        let arena = Arena::new();
+        let code1 = "[ (+) . ]";
+        let asm1 = assemble(&arena, code1).expect("step1");
+        let mut vm1 = Vm::new(&arena, &asm1.code, Noun::imm(0));
+        let pair = vm1.run().unwrap();
+        assert!(arena.is_cell(pair), "step1: should be cell");
+        let cdr = crate::tree::read(&arena, pair, 3).unwrap();
+        assert_eq!(cdr, Noun::imm(0), "step1: cdr should be 0");
+        
+        // Step 2: Test simple !2 - run formula from /2 of subject
+        // Subject: [formula 0], formula just returns /3 (the 0)
+        let arena2 = Arena::new();
+        let code2 = "[ (/3) . ] !2";
+        let asm2 = assemble(&arena2, code2).expect("step2");
+        let mut vm2 = Vm::new(&arena2, &asm2.code, Noun::imm(99));
+        // [ (/3) . ] builds [formula 99]
+        // !2 runs formula with subject [formula 99]
+        // formula is /3, which reads cdr of subject = 99
+        assert_eq!(vm2.run().unwrap(), Noun::imm(99), "step2");
+        
+        // Step 3: read /2 then /3 from subject [formula n]
+        let arena3 = Arena::new();
+        let code3 = "[ (/2) . ] /2";
+        let asm3 = assemble(&arena3, code3).expect("step3");
+        let mut vm3 = Vm::new(&arena3, &asm3.code, Noun::imm(99));
+        let res3 = vm3.run().unwrap();
+        assert!(res3.arena_index().is_some(), "step3: /2 should be formula");
+        
+        // Step 4: Try !2 with a formula that just returns 42
+        let arena4 = Arena::new();
+        let code4 = "[ (42) . ] !2";
+        let asm4 = assemble(&arena4, &code4).expect("step4");
+        let mut vm4 = Vm::new(&arena4, &asm4.code, Noun::imm(0));
+        assert_eq!(vm4.run().unwrap(), Noun::imm(42), "step4");
+        
+        // Step 5: !2 with formula that reads /3 (cdr of subject)
+        let arena5 = Arena::new();
+        let code5 = "[ (/3) . ] !2";
+        let asm5 = assemble(&arena5, &code5).expect("step5");
+        let mut vm5 = Vm::new(&arena5, &asm5.code, Noun::imm(123));
+        // Build [formula 123], !2 runs formula with [formula 123]
+        // Formula /3 reads cdr = 123
+        assert_eq!(vm5.run().unwrap(), Noun::imm(123), "step5: formula reads /3");
+        
+        // Step 6: Test formula with conditional
+        // Need to keep subject on stack: [ [ 3 ]= ]?{ ... }{ ... }
+        let arena6 = Arena::new();
+        // Formula: [ [ 3 ]= ]?{ 'y' }{ 'n' }
+        // Dup subject, dup again, lit 3, eql, if equal return 'y' else 'n'
+        let code6 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) . ]*";
+        let asm6 = assemble(&arena6, &code6).expect("step6");
+        let mut vm6 = Vm::new(&arena6, &asm6.code, Noun::imm(3));
+        assert_eq!(vm6.run().unwrap(), Noun::imm(b'y' as u32), "step6: 3==3 -> y");
+        
+        let arena7 = Arena::new();
+        let code7 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) . ]*";
+        let asm7 = assemble(&arena7, &code7).expect("step7");
+        let mut vm7 = Vm::new(&arena7, &asm7.code, Noun::imm(5));
+        assert_eq!(vm7.run().unwrap(), Noun::imm(b'n' as u32), "step7: 5!=3 -> n");
+    }
+
+    #[test]
     fn test_asm_formula_literal() {
         // (+ +) is a formula that increments twice
         let arena = Arena::new();

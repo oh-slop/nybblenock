@@ -64,6 +64,13 @@ impl Drop for Vm<'_> {
     }
 }
 
+/// Convert bytecode (from indirect atom) to code slice.
+fn bytecode_to_code(bytecode: &[u8]) -> Vec<u64> {
+    bytecode.chunks_exact(8)
+        .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap()))
+        .collect()
+}
+
 impl<'a> Vm<'a> {
     pub fn new(arena: &'a Arena, code: &'a [u64], subject: Noun) -> Self {
         // Subject is borrowed from caller
@@ -119,10 +126,30 @@ impl<'a> Vm<'a> {
             }
             Op::Run => {
                 // ]* - pop formula and subject, eval
-                // For now, just discard both and panic (not implemented)
-                self.pop_discard()?;
-                self.pop_discard()?;
-                todo!("formula execution not yet implemented");
+                let subject_entry = self.pop_entry()?;
+                let formula_entry = self.pop_entry()?;
+                
+                // Formula must be an indirect atom containing bytecode
+                let formula_idx = formula_entry.noun.arena_index()
+                    .ok_or(VmError::CellExpected(formula_entry.noun))?;
+                
+                // Copy bytecode to release borrow before creating nested VM
+                let code = {
+                    let bytecode = self.arena.get_indirect_atom(formula_idx)
+                        .ok_or(VmError::CellExpected(formula_entry.noun))?;
+                    bytecode_to_code(&bytecode)
+                };
+                
+                // Run nested VM
+                let mut nested = Vm::new(self.arena, &code, subject_entry.noun);
+                let result = nested.run()?;
+                
+                // Clean up our refs
+                drop(formula_entry.to_ref(self.arena));
+                drop(subject_entry.to_ref(self.arena));
+                
+                // Push result (owned from nested.run())
+                self.push_owned(result);
             }
             Op::CellP => {
                 // ^? - push 0 if cell, 1 if atom
@@ -225,15 +252,21 @@ impl<'a> Vm<'a> {
         Ok(())
     }
 
-    fn call_formula(&mut self, formula: Noun, subject: Noun) -> Result<Noun, VmError> {
-        // For now, formula must be a cell containing simple-encoded code
-        // TODO: support noun-as-formula compilation
-        // For testing, we'll handle literal code pointers specially
+    fn call_formula(&self, formula: Noun, subject: Noun) -> Result<Noun, VmError> {
+        // Formula must be an indirect atom containing bytecode
+        let formula_idx = formula.arena_index()
+            .ok_or(VmError::CellExpected(formula))?;
         
-        // Actually, we need to handle this properly.
-        // For now, let's just error - we'll implement formula compilation later
-        let _ = (formula, subject);
-        todo!("formula execution not yet implemented")
+        // Copy bytecode to release the borrow before creating nested VM
+        let code = {
+            let bytecode = self.arena.get_indirect_atom(formula_idx)
+                .ok_or(VmError::CellExpected(formula))?;
+            bytecode_to_code(&bytecode)
+        };
+        
+        // Run nested VM
+        let mut nested = Vm::new(self.arena, &code, subject);
+        nested.run()
     }
 
     fn deep_equal(&self, a: Noun, b: Noun) -> bool {
@@ -475,6 +508,34 @@ mod tests {
         let program = code(&[(Op::Call, 0)]); // !0 = crash
         let mut vm = Vm::new(&arena, &program, Noun::imm(0));
         assert_eq!(vm.run(), Err(VmError::Crash));
+    }
+
+    #[test]
+    fn test_run_formula() {
+        // Test ]* - execute a formula
+        // Formula: (+ +) increments twice
+        // Program: push formula, ]* to execute on subject 5
+        // Expected: 7
+        use crate::asm::assemble;
+        
+        let arena = Arena::new();
+        // Assemble the formula
+        let formula_asm = assemble(&arena, "(+ +)").unwrap();
+        // The formula code is a single Lit with the bytecode pointer
+        let formula_lit = formula_asm.code[0];
+        
+        // Now make a program that pushes this formula and runs it
+        // Subject will be 5, we dup it, push formula, swap, run
+        // [ (formula) . ]*  =  5 5 | 5 formula | formula 5 | 7
+        let program = vec![
+            Instr::new(Op::Dup, 0).to_simple(),   // 5 5
+            formula_lit,                           // 5 formula
+            Instr::new(Op::Exch, 0).to_simple(),  // formula 5
+            Instr::new(Op::Run, 0).to_simple(),   // 7
+        ];
+        
+        let mut vm = Vm::new(&arena, &program, Noun::imm(5));
+        assert_eq!(vm.run().unwrap(), Noun::imm(7));
     }
 
     #[test]

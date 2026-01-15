@@ -4,26 +4,23 @@
 
 ### Formula literal syntax `(foo bar)`
 
-Not implemented. Needed for storing compiled code as data.
+**DONE:** Formula literals compile code to bytecode stored as indirect atoms.
 
-- [ ] Parse `(...)` in assembler
-- [ ] Compile contents to bytecode
-- [ ] Store in arena, emit pointer literal
+- [x] Parse `(...)` in assembler
+- [x] Recursively compile contents to bytecode (including nested formulas)
+- [x] Store bytecode as indirect atom
+- [x] Emit Lit instruction with arena pointer
 
 ### Formula execution (`]*` and `!x`)
 
-Currently panics with `todo!`. This is the heart of Nock - enables recursion and loops.
+**DONE:** Formula execution via nested VM.
 
-```rust
-// src/vm.rs:179
-// TODO: support noun-as-formula compilation
-todo!("formula execution not yet implemented")
-```
-
-- [ ] Define bytecode-as-noun representation
-- [ ] Implement compilation cache (noun hash → bytecode)
-- [ ] Execute compiled formulas
-- [ ] Test: decrement via recursion
+- [x] Bytecode stored as indirect atom (Vec<u64> as bytes)
+- [x] `]*` pops formula and subject, runs nested VM
+- [x] `!x` reads formula from subject at /x, runs with same subject
+- [x] Tests: simple formula, conditional formula, formula reading /3
+- [ ] Implement compilation cache (noun hash → bytecode) - future optimization
+- [ ] Test: full recursion (increment to target) - WIP
 
 ### Reference counting
 

@@ -85,16 +85,17 @@ impl Instr {
         Instr { op, imm }
     }
 
-    /// Decode from simple encoding (u32 word).
-    pub fn from_simple(word: u32) -> Self {
+    /// Decode from simple encoding (u64 word).
+    /// Format: 4-bit opcode in low bits, up to 32-bit immediate in high bits.
+    pub fn from_simple(word: u64) -> Self {
         let op = Op::from_nybble((word & 0xF) as u8);
-        let imm = word >> 4;
+        let imm = (word >> 4) as u32;
         Instr { op, imm }
     }
 
-    /// Encode to simple encoding.
-    pub fn to_simple(self) -> u32 {
-        (self.op as u32) | (self.imm << 4)
+    /// Encode to simple encoding (u64).
+    pub fn to_simple(self) -> u64 {
+        (self.op as u64) | ((self.imm as u64) << 4)
     }
 }
 

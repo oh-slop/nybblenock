@@ -27,7 +27,7 @@ enum Token {
 }
 
 /// Assemble sugar syntax to simple-encoded instructions.
-pub fn assemble(input: &str) -> Result<Vec<u32>, AsmError> {
+pub fn assemble(input: &str) -> Result<Vec<u64>, AsmError> {
     let tokens = tokenize(input)?;
     let instrs = parse_tokens(&tokens)?;
     Ok(instrs.into_iter().map(|i| i.to_simple()).collect())

@@ -26,13 +26,13 @@ impl From<tree::TreeError> for VmError {
 pub struct Vm<'a> {
     arena: &'a mut Arena,
     stack: Vec<Noun>,
-    /// Simple-encoded program
-    code: &'a [u32],
+    /// Simple-encoded program (u64 words)
+    code: &'a [u64],
     pc: usize,
 }
 
 impl<'a> Vm<'a> {
-    pub fn new(arena: &'a mut Arena, code: &'a [u32], subject: Noun) -> Self {
+    pub fn new(arena: &'a mut Arena, code: &'a [u64], subject: Noun) -> Self {
         Vm {
             arena,
             stack: vec![subject],
@@ -222,7 +222,7 @@ mod tests {
     use super::*;
     use crate::op::Op;
 
-    fn code(instrs: &[(Op, u32)]) -> Vec<u32> {
+    fn code(instrs: &[(Op, u32)]) -> Vec<u64> {
         instrs.iter().map(|&(op, imm)| Instr::new(op, imm).to_simple()).collect()
     }
 

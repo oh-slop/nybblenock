@@ -2,18 +2,9 @@
 
 ## High Priority
 
-### Formula literal syntax `(foo bar)`
-
-**DONE:** Formula literals compile code to bytecode stored as indirect atoms.
-
-- [x] Parse `(...)` in assembler
-- [x] Recursively compile contents to bytecode (including nested formulas)
-- [x] Store bytecode as indirect atom
-- [x] Emit Lit instruction with arena pointer
-
 ### Formula execution (`]*` and `!x`)
 
-**DONE:** Formula execution via nested VM.
+Formula execution via nested VM.
 
 - [x] Bytecode stored as indirect atom (Vec<u64> as bytes)
 - [x] `]*` pops formula and subject, runs nested VM
@@ -21,19 +12,6 @@
 - [x] Tests: simple formula, conditional formula, formula reading /3
 - [ ] Implement compilation cache (noun hash → bytecode) - future optimization
 - [ ] Test: full recursion (increment to target) - WIP
-
-### Reference counting
-
-**DONE:** Implemented borrow/own tracking with shadow stack.
-
-- [x] Add `Drop` impl for VM to free owned stack entries
-- [x] Stack entries track borrow/own status
-- [x] `dup` creates borrowed ref (no rc change)
-- [x] `cons`/`let` convert to owned (inc_rc if borrowed)
-- [x] `alloc_cell` takes ownership without inc_rc
-- [x] Test: `99 [ ] [ ] /2 0` correctly peaks at max_rc=2
-- [ ] Add `Arena::max_rc_below(index)` helper for debugging (not needed yet)
-- [ ] Add `debug_assert!` in Arena::drop that all rc's are zero
 
 ### Hash computation
 

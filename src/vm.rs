@@ -22,27 +22,70 @@ impl From<tree::TreeError> for VmError {
     }
 }
 
-/// A stack entry with borrow/own tracking.
+/// Stack entry: noun + ownership flag, no arena ref.
 #[derive(Clone, Copy)]
-struct StackEntry {
+struct StackNoun {
     noun: Noun,
     owned: bool,
 }
 
-impl StackEntry {
+impl StackNoun {
     fn borrowed(noun: Noun) -> Self {
-        StackEntry { noun, owned: false }
+        StackNoun { noun, owned: false }
     }
 
     fn owned(noun: Noun) -> Self {
-        StackEntry { noun, owned: true }
+        StackNoun { noun, owned: true }
+    }
+}
+
+/// Handle to a noun with arena ref for rc management.
+struct NounRef<'a> {
+    noun: Noun,
+    owned: bool,
+    arena: &'a Arena,
+}
+
+impl<'a> NounRef<'a> {
+    /// Create from a stack entry.
+    fn new(arena: &'a Arena, entry: StackNoun) -> Self {
+        NounRef { noun: entry.noun, owned: entry.owned, arena }
+    }
+
+    /// Convert to owned, incrementing rc if currently borrowed.
+    fn into_owned(self) -> Self {
+        if !self.owned {
+            if let Some(idx) = self.noun.arena_index() {
+                self.arena.inc_rc(idx);
+            }
+        }
+        let result = NounRef { noun: self.noun, owned: true, arena: self.arena };
+        std::mem::forget(self);
+        result
+    }
+
+    /// Consume without running Drop (transfer ownership out).
+    fn into_noun(self) -> Noun {
+        let noun = self.noun;
+        std::mem::forget(self);
+        noun
+    }
+}
+
+impl Drop for NounRef<'_> {
+    fn drop(&mut self) {
+        if self.owned {
+            if let Some(idx) = self.noun.arena_index() {
+                self.arena.dec_rc(idx);
+            }
+        }
     }
 }
 
 /// A running VM instance.
 pub struct Vm<'a> {
     arena: &'a Arena,
-    stack: Vec<StackEntry>,
+    stack: Vec<StackNoun>,
     /// Simple-encoded program (u64 words)
     code: &'a [u64],
     pc: usize,
@@ -50,13 +93,9 @@ pub struct Vm<'a> {
 
 impl Drop for Vm<'_> {
     fn drop(&mut self) {
-        // Dec refcount for any remaining owned entries
+        // Create NounRefs to handle rc cleanup
         for entry in self.stack.drain(..) {
-            if entry.owned {
-                if let Some(idx) = entry.noun.arena_index() {
-                    self.arena.dec_rc(idx);
-                }
-            }
+            drop(NounRef::new(self.arena, entry));
         }
     }
 }
@@ -66,22 +105,22 @@ impl<'a> Vm<'a> {
         // Subject is borrowed from caller
         Vm {
             arena,
-            stack: vec![StackEntry::borrowed(subject)],
+            stack: vec![StackNoun::borrowed(subject)],
             code,
             pc: 0,
         }
     }
 
     /// Run until completion or error.
-    /// Returns a noun. If it's an arena ref, caller should inc_rc if they want to keep it.
+    /// Returns an owned noun - caller is responsible for dec_rc.
     pub fn run(&mut self) -> Result<Noun, VmError> {
         loop {
             let instr = self.fetch();
             if instr.op == Op::Read && instr.imm == 0 {
                 // /0 = return
                 let entry = self.pop_entry()?;
-                // Convert to owned so caller gets ownership
-                return Ok(self.into_owned(entry));
+                let noun_ref = NounRef::new(self.arena, entry).into_owned();
+                return Ok(noun_ref.into_noun());
             }
             self.execute(instr)?;
         }
@@ -166,11 +205,10 @@ impl<'a> Vm<'a> {
                 // .] - cons in reverse: a b -- [b a]
                 let b_entry = self.pop_entry()?;
                 let a_entry = self.pop_entry()?;
-                // Convert to owned - alloc_cell takes ownership (no inc_rc)
-                let b = self.into_owned(b_entry);
-                let a = self.into_owned(a_entry);
-                let cell = self.arena.alloc_cell(b, a);
-                // Ownership transferred to cell, no dec_rc needed
+                // Convert to owned refs - alloc_cell takes ownership
+                let b_ref = NounRef::new(self.arena, b_entry).into_owned();
+                let a_ref = NounRef::new(self.arena, a_entry).into_owned();
+                let cell = self.arena.alloc_cell(b_ref.into_noun(), a_ref.into_noun());
                 self.push_owned(Noun::from_arena(cell));
             }
             Op::Call => {
@@ -196,11 +234,10 @@ impl<'a> Vm<'a> {
                 // ] - cons: a b -- [a b]
                 let b_entry = self.pop_entry()?;
                 let a_entry = self.pop_entry()?;
-                // Convert to owned - alloc_cell takes ownership (no inc_rc)
-                let b = self.into_owned(b_entry);
-                let a = self.into_owned(a_entry);
-                let cell = self.arena.alloc_cell(a, b);
-                // Ownership transferred to cell, no dec_rc needed
+                // Convert to owned refs - alloc_cell takes ownership
+                let b_ref = NounRef::new(self.arena, b_entry).into_owned();
+                let a_ref = NounRef::new(self.arena, a_entry).into_owned();
+                let cell = self.arena.alloc_cell(a_ref.into_noun(), b_ref.into_noun());
                 self.push_owned(Noun::from_arena(cell));
             }
             Op::Dup => {
@@ -257,45 +294,31 @@ impl<'a> Vm<'a> {
     }
 
     /// Push an owned noun (e.g., freshly allocated).
+    /// Push an owned noun (e.g., freshly allocated).
     fn push_owned(&mut self, n: Noun) {
-        self.stack.push(StackEntry::owned(n));
+        self.stack.push(StackNoun::owned(n));
     }
 
     /// Push a borrowed noun (e.g., from tree::read).
     fn push_borrowed(&mut self, n: Noun) {
-        self.stack.push(StackEntry::borrowed(n));
+        self.stack.push(StackNoun::borrowed(n));
     }
 
-    /// Pop entry with ownership info.
-    fn pop_entry(&mut self) -> Result<StackEntry, VmError> {
+    /// Pop a stack entry.
+    fn pop_entry(&mut self) -> Result<StackNoun, VmError> {
         self.stack.pop().ok_or(VmError::StackUnderflow)
     }
 
-    /// Pop and discard. Decrements rc if owned arena ref.
+    /// Pop and discard with proper rc handling.
     fn pop_discard(&mut self) -> Result<(), VmError> {
         let entry = self.stack.pop().ok_or(VmError::StackUnderflow)?;
-        if entry.owned {
-            if let Some(idx) = entry.noun.arena_index() {
-                self.arena.dec_rc(idx);
-            }
-        }
+        drop(NounRef::new(self.arena, entry));
         Ok(())
-    }
-
-    /// Convert entry to owned, incrementing rc if needed.
-    fn into_owned(&self, entry: StackEntry) -> Noun {
-        if !entry.owned {
-            if let Some(idx) = entry.noun.arena_index() {
-                self.arena.inc_rc(idx);
-            }
-        }
-        entry.noun
     }
 
     fn peek(&self) -> Result<Noun, VmError> {
         self.stack.last().map(|e| e.noun).ok_or(VmError::StackUnderflow)
     }
-
 }
 
 #[cfg(test)]

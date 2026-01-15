@@ -125,9 +125,9 @@ impl<'a> Vm<'a> {
                 self.push_borrowed(Noun(instr.imm));
             }
             Op::Run => {
-                // ]* - pop formula and subject, eval
-                let subject_entry = self.pop_entry()?;
+                // ]* - pop formula (TOS) and subject, eval
                 let formula_entry = self.pop_entry()?;
+                let subject_entry = self.pop_entry()?;
                 
                 // Formula must be an indirect atom containing bytecode
                 let formula_idx = formula_entry.noun.arena_index()
@@ -525,12 +525,11 @@ mod tests {
         let formula_lit = formula_asm.code[0];
         
         // Now make a program that pushes this formula and runs it
-        // Subject will be 5, we dup it, push formula, swap, run
-        // [ (formula) . ]*  =  5 5 | 5 formula | formula 5 | 7
+        // Subject will be 5, we dup it, push formula, run
+        // [ (formula) ]*  =  5 5 | 5 formula | 7
         let program = vec![
             Instr::new(Op::Dup, 0).to_simple(),   // 5 5
             formula_lit,                           // 5 formula
-            Instr::new(Op::Exch, 0).to_simple(),  // formula 5
             Instr::new(Op::Run, 0).to_simple(),   // 7
         ];
         

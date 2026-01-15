@@ -595,10 +595,10 @@ mod tests {
 
     #[test]
     fn test_asm_run_formula() {
-        // [ (+ +) . ]* - dup subject, push formula, swap, run
+        // [ (+ +) ]* - dup subject, push formula, run
         // Should increment subject twice: 5 -> 7
         let arena = Arena::new();
-        let asm_result = assemble(&arena, "[ (+ +) . ]*").expect("asm");
+        let asm_result = assemble(&arena, "[ (+ +) ]*").expect("asm");
         let mut vm = Vm::new(&arena, &asm_result.code, Noun::imm(5));
         assert_eq!(vm.run().unwrap(), Noun::imm(7));
     }
@@ -657,13 +657,13 @@ mod tests {
         let arena6 = Arena::new();
         // Formula: [ [ 3 ]= ]?{ 'y' }{ 'n' }
         // Dup subject, dup again, lit 3, eql, if equal return 'y' else 'n'
-        let code6 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) . ]*";
+        let code6 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) ]*";
         let asm6 = assemble(&arena6, &code6).expect("step6");
         let mut vm6 = Vm::new(&arena6, &asm6.code, Noun::imm(3));
         assert_eq!(vm6.run().unwrap(), Noun::imm(b'y' as u32), "step6: 3==3 -> y");
         
         let arena7 = Arena::new();
-        let code7 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) . ]*";
+        let code7 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) ]*";
         let asm7 = assemble(&arena7, &code7).expect("step7");
         let mut vm7 = Vm::new(&arena7, &asm7.code, Noun::imm(5));
         assert_eq!(vm7.run().unwrap(), Noun::imm(b'n' as u32), "step7: 5!=3 -> n");

@@ -11,7 +11,7 @@ Formula execution via nested VM.
 - [x] `!x` reads formula from subject at /x, runs with same subject
 - [x] Tests: simple formula, conditional formula, formula reading /3
 - [ ] Implement compilation cache (noun hash → bytecode) - future optimization
-- [ ] Test: full recursion (increment to target) - WIP
+- [x] Test: full recursion (increment to target) - WIP
 
 ### Hash computation
 
@@ -103,3 +103,4 @@ From SPEC.md future work:
 - [ ] JIT compilation
 - [ ] Jet matching
 - [ ] Async `\x` sys calls
+- [ ] Do we really _need_ the interner OnceLock

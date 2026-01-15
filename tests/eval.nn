@@ -74,3 +74,28 @@
 [0 3]
 [ ([ [ /6 . /7 ]= ]?{ /6 }{ [ /2 . [ /6 + . /7 ] ] !2 }) . ] !2
 3
+
+# Decrement via increment-until-match
+# To compute n-1: increment from 0 until we reach n, return previous value
+# Subject: [formula [counter n]]
+# Formula: if /6+1 == /7, return /6, else recurse with [/6+1 /7]
+#
+# /6 = counter (starts at 0)
+# /7 = target n
+#
+# This computes n-1 by finding counter where counter+1 == n
+
+# dec(1) = 0
+[0 1]
+[ ([ [ /6 + . /7 ]= ]?{ /6 }{ [ /2 . [ /6 + . /7 ] ] !2 }) . ] !2
+0
+
+# dec(3) = 2
+[0 3]
+[ ([ [ /6 + . /7 ]= ]?{ /6 }{ [ /2 . [ /6 + . /7 ] ] !2 }) . ] !2
+2
+
+# dec(7) = 6
+[0 7]
+[ ([ [ /6 + . /7 ]= ]?{ /6 }{ [ /2 . [ /6 + . /7 ] ] !2 }) . ] !2
+6

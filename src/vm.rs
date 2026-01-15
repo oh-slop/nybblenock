@@ -87,9 +87,7 @@ impl<'a> Vm<'a> {
             Op::CellP => {
                 // ^? - push 0 if cell, 1 if atom
                 let n = self.pop()?;
-                let is_cell = n.arena_index()
-                    .map(|i| self.arena.is_cell(i))
-                    .unwrap_or(false);
+                let is_cell = self.arena.is_cell(n);
                 self.push(if is_cell { Noun::YES } else { Noun::NO });
             }
             Op::Inc => {

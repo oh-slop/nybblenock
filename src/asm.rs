@@ -204,10 +204,10 @@ fn parse_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<u32,
             chars.next();
             return Ok(val);
         }
+        chars.next();
         if shift >= 32 {
             return Err(AsmError::InvalidNumber("string too long".to_string()));
         }
-        chars.next();
         val |= (c as u32) << shift;
         shift += 8;
     }

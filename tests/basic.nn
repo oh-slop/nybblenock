@@ -89,3 +89,13 @@
 0
 !0
 ! Crash
+
+# String literal (3 bytes fits in 28-bit immediate)
+0
+'ABC'
+4407873
+
+# Cell predicate on string atom - 'ABC' is an atom so ^? returns 1
+0
+[ 'ABC' ^? ]
+[0 1]

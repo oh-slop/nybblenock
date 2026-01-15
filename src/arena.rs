@@ -1,11 +1,18 @@
 //! Arena allocator for cells and indirect atoms.
 //!
-//! Each slot is [u32; 4], union of:
+//! Layout: alternating 16KB pages (1024 slots each)
+//! - Even pages (0, 2, 4, ...): cells
+//! - Odd pages (1, 3, 5, ...): indirect atoms
+//!
+//! Each slot is [u32; 4] = 16 bytes, union of:
 //! - Cell: { rc, hash, car, cdr }
 //! - IndirectAtom: { rc, hash, len, ptr }
 //! - FreeSlot: { 0, 0, prev, next }
 
 use crate::noun::Noun;
+
+/// Slots per 16KB page
+pub const SLOTS_PER_PAGE: u32 = 1024;
 
 /// A slot in the arena - 16 bytes.
 #[derive(Clone, Copy)]
@@ -30,7 +37,7 @@ pub struct IndirectAtomSlot {
     pub rc: u32,
     pub hash: u32,
     pub len: u32,   // length in bytes
-    pub ptr: u32,   // index into atom buffer
+    pub ptr: u32,   // offset into atom_data buffer
 }
 
 #[derive(Clone, Copy)]
@@ -45,33 +52,67 @@ pub struct FreeSlot {
 /// The arena for allocating cells and indirect atoms.
 pub struct Arena {
     slots: Vec<Slot>,
-    free_head: u32,
-    /// Separate buffer for large atom data
+    /// Free list head for cells (slot 0 of page 0)
+    cell_free_head: u32,
+    /// Free list head for atoms (slot 0 of page 1)
+    atom_free_head: u32,
+    /// Buffer for large atom data
     atom_data: Vec<u8>,
 }
 
 impl Arena {
     pub fn new() -> Self {
-        let mut arena = Arena {
-            slots: Vec::with_capacity(1024),
-            free_head: 0,
-            atom_data: Vec::with_capacity(64 * 1024),
+        // Start with 2 pages: page 0 for cells, page 1 for atoms
+        let mut slots = Vec::with_capacity(2 * SLOTS_PER_PAGE as usize);
+        
+        // Initialize page 0 (cells) - slot 0 is free list sentinel
+        for _ in 0..SLOTS_PER_PAGE {
+            slots.push(Slot {
+                free: FreeSlot { rc: 0, _pad: 0, prev: 0, next: 0 },
+            });
+        }
+        // Cell free list: slot 0 points to itself (empty)
+        slots[0] = Slot {
+            free: FreeSlot { rc: 0, _pad: 0, prev: 0, next: 0 },
         };
-        // Slot 0 is the null/sentinel, always free
-        arena.slots.push(Slot {
-            free: FreeSlot {
-                rc: 0,
-                _pad: 0,
-                prev: 0,
-                next: 0,
-            },
-        });
-        arena
+        
+        // Initialize page 1 (atoms) - slot 1024 is free list sentinel
+        for _ in 0..SLOTS_PER_PAGE {
+            slots.push(Slot {
+                free: FreeSlot { rc: 0, _pad: 0, prev: SLOTS_PER_PAGE, next: SLOTS_PER_PAGE },
+            });
+        }
+        // Atom free list: slot 1024 points to itself (empty)
+        slots[SLOTS_PER_PAGE as usize] = Slot {
+            free: FreeSlot { rc: 0, _pad: 0, prev: SLOTS_PER_PAGE, next: SLOTS_PER_PAGE },
+        };
+        
+        Arena {
+            slots,
+            cell_free_head: 0,
+            atom_free_head: SLOTS_PER_PAGE,
+            atom_data: Vec::with_capacity(64 * 1024),
+        }
+    }
+
+    /// Check if an arena index refers to a cell (vs indirect atom).
+    /// Even pages are cells, odd pages are atoms.
+    #[inline]
+    pub fn is_cell_index(&self, index: u32) -> bool {
+        (index / SLOTS_PER_PAGE) % 2 == 0
+    }
+
+    /// Check if a noun is a cell.
+    pub fn is_cell(&self, noun: Noun) -> bool {
+        match noun.arena_index() {
+            Some(index) => self.is_cell_index(index),
+            None => false, // immediate atoms are atoms
+        }
     }
 
     /// Allocate a new cell, returns arena index.
     pub fn alloc_cell(&mut self, car: Noun, cdr: Noun) -> u32 {
-        let index = self.alloc_slot();
+        let index = self.alloc_cell_slot();
         self.slots[index as usize] = Slot {
             cell: CellSlot {
                 rc: 1,
@@ -80,37 +121,72 @@ impl Arena {
                 cdr: cdr.0,
             },
         };
+        // Increment refcounts of children
+        if let Some(i) = car.arena_index() {
+            self.inc_rc(i);
+        }
+        if let Some(i) = cdr.arena_index() {
+            self.inc_rc(i);
+        }
+        index
+    }
+
+    /// Allocate an indirect atom for bytes that don't fit in 31 bits.
+    pub fn alloc_indirect_atom(&mut self, bytes: &[u8]) -> u32 {
+        let index = self.alloc_atom_slot();
+        let ptr = self.atom_data.len() as u32;
+        self.atom_data.extend_from_slice(bytes);
+        self.slots[index as usize] = Slot {
+            atom: IndirectAtomSlot {
+                rc: 1,
+                hash: 0, // TODO: compute hash
+                len: bytes.len() as u32,
+                ptr,
+            },
+        };
         index
     }
 
     /// Get a cell's car and cdr.
     pub fn get_cell(&self, index: u32) -> Option<(Noun, Noun)> {
+        if !self.is_cell_index(index) {
+            return None;
+        }
         if index == 0 || index as usize >= self.slots.len() {
             return None;
         }
-        let slot = &self.slots[index as usize];
-        // Check if it's actually a cell (rc > 0)
         unsafe {
+            let slot = &self.slots[index as usize];
             if slot.cell.rc == 0 {
-                return None;
+                return None; // free slot
             }
             Some((Noun(slot.cell.car), Noun(slot.cell.cdr)))
         }
     }
 
-    /// Check if an arena slot is a cell (not an indirect atom).
-    /// Cells have car/cdr that could be anything.
-    /// Indirect atoms have len < some threshold.
-    /// For now, we track this separately or by convention.
-    pub fn is_cell(&self, index: u32) -> bool {
-        // TODO: need a tag bit or separate arenas
-        // For now assume all arena refs are cells
-        index != 0 && (index as usize) < self.slots.len()
+    /// Get an indirect atom's bytes.
+    pub fn get_indirect_atom(&self, index: u32) -> Option<&[u8]> {
+        if self.is_cell_index(index) {
+            return None;
+        }
+        if index as usize >= self.slots.len() {
+            return None;
+        }
+        unsafe {
+            let slot = &self.slots[index as usize];
+            if slot.atom.rc == 0 {
+                return None; // free slot
+            }
+            let start = slot.atom.ptr as usize;
+            let end = start + slot.atom.len as usize;
+            Some(&self.atom_data[start..end])
+        }
     }
 
     /// Increment reference count.
     pub fn inc_rc(&mut self, index: u32) {
-        if index == 0 {
+        // Skip free list sentinels
+        if index == 0 || index == SLOTS_PER_PAGE {
             return;
         }
         unsafe {
@@ -120,72 +196,172 @@ impl Arena {
 
     /// Decrement reference count, free if zero.
     pub fn dec_rc(&mut self, index: u32) {
-        if index == 0 {
+        // Skip free list sentinels
+        if index == 0 || index == SLOTS_PER_PAGE {
             return;
         }
+        let is_cell = self.is_cell_index(index);
         unsafe {
             let slot = &mut self.slots[index as usize];
+            if slot.cell.rc == 0 {
+                return; // already free
+            }
             slot.cell.rc -= 1;
             if slot.cell.rc == 0 {
-                // Recursively dec children if cell
-                let car = Noun(slot.cell.car);
-                let cdr = Noun(slot.cell.cdr);
-                self.free_slot(index);
-                if let Some(i) = car.arena_index() {
-                    self.dec_rc(i);
-                }
-                if let Some(i) = cdr.arena_index() {
-                    self.dec_rc(i);
+                if is_cell {
+                    // Recursively dec children
+                    let car = Noun(slot.cell.car);
+                    let cdr = Noun(slot.cell.cdr);
+                    self.free_cell_slot(index);
+                    if let Some(i) = car.arena_index() {
+                        self.dec_rc(i);
+                    }
+                    if let Some(i) = cdr.arena_index() {
+                        self.dec_rc(i);
+                    }
+                } else {
+                    // Indirect atom - just free the slot
+                    // (atom_data is leaked for now)
+                    self.free_atom_slot(index);
                 }
             }
         }
     }
 
-    fn alloc_slot(&mut self) -> u32 {
+    /// Get the maximum reference count of any allocated slot (for debugging).
+    pub fn max_rc(&self) -> u32 {
+        let mut max = 0;
+        for (i, slot) in self.slots.iter().enumerate() {
+            // Skip free list sentinels
+            if i == 0 || i == SLOTS_PER_PAGE as usize {
+                continue;
+            }
+            unsafe {
+                if slot.cell.rc > max {
+                    max = slot.cell.rc;
+                }
+            }
+        }
+        max
+    }
+
+    fn alloc_cell_slot(&mut self) -> u32 {
+        self.alloc_slot_from(self.cell_free_head, true)
+    }
+
+    fn alloc_atom_slot(&mut self) -> u32 {
+        self.alloc_slot_from(self.atom_free_head, false)
+    }
+
+    fn alloc_slot_from(&mut self, free_head: u32, is_cell: bool) -> u32 {
         unsafe {
-            let head = &self.slots[self.free_head as usize].free;
-            if head.next != self.free_head {
+            let head = &self.slots[free_head as usize].free;
+            if head.next != free_head {
                 // Pop from free list
                 let index = head.next;
                 let next_next = self.slots[index as usize].free.next;
-                self.slots[self.free_head as usize].free.next = next_next;
-                self.slots[next_next as usize].free.prev = self.free_head;
+                self.slots[free_head as usize].free.next = next_next;
+                self.slots[next_next as usize].free.prev = free_head;
                 index
             } else {
-                // Allocate new slot
-                let index = self.slots.len() as u32;
-                self.slots.push(Slot {
-                    free: FreeSlot {
-                        rc: 0,
-                        _pad: 0,
-                        prev: 0,
-                        next: 0,
-                    },
-                });
-                index
+                // Need to allocate from a new page
+                self.grow_page(is_cell)
             }
         }
     }
 
-    fn free_slot(&mut self, index: u32) {
+    fn grow_page(&mut self, is_cell: bool) -> u32 {
+        // Find next page of the right type
+        let current_pages = self.slots.len() as u32 / SLOTS_PER_PAGE;
+        let new_page = if is_cell {
+            // Next even page
+            if current_pages % 2 == 0 { current_pages } else { current_pages + 1 }
+        } else {
+            // Next odd page
+            if current_pages % 2 == 1 { current_pages } else { current_pages + 1 }
+        };
+        
+        // Ensure we have enough pages
+        let needed_slots = (new_page + 1) * SLOTS_PER_PAGE;
+        while (self.slots.len() as u32) < needed_slots {
+            // Add a page
+            let page_num = self.slots.len() as u32 / SLOTS_PER_PAGE;
+            let free_head = if page_num % 2 == 0 { self.cell_free_head } else { self.atom_free_head };
+            
+            for _ in 0..SLOTS_PER_PAGE {
+                self.slots.push(Slot {
+                    free: FreeSlot { rc: 0, _pad: 0, prev: free_head, next: free_head },
+                });
+            }
+            
+            // Link all new slots into free list (except slot 0 of page)
+            let page_start = page_num * SLOTS_PER_PAGE;
+            let start_slot = if page_start == 0 || page_start == SLOTS_PER_PAGE {
+                page_start + 1 // Skip sentinel
+            } else {
+                page_start
+            };
+            
+            for i in start_slot..(page_start + SLOTS_PER_PAGE) {
+                self.link_to_free_list(i, free_head);
+            }
+        }
+        
+        // Now allocate from the free list
+        let free_head = if is_cell { self.cell_free_head } else { self.atom_free_head };
         unsafe {
-            // Insert into free list after head
-            let old_next = self.slots[self.free_head as usize].free.next;
+            let head = &self.slots[free_head as usize].free;
+            let index = head.next;
+            let next_next = self.slots[index as usize].free.next;
+            self.slots[free_head as usize].free.next = next_next;
+            self.slots[next_next as usize].free.prev = free_head;
+            index
+        }
+    }
+
+    fn link_to_free_list(&mut self, index: u32, free_head: u32) {
+        unsafe {
+            let old_next = self.slots[free_head as usize].free.next;
             self.slots[index as usize].free = FreeSlot {
                 rc: 0,
                 _pad: 0,
-                prev: self.free_head,
+                prev: free_head,
                 next: old_next,
             };
-            self.slots[self.free_head as usize].free.next = index;
-            self.slots[old_next as usize].free.prev = index;
+            self.slots[free_head as usize].free.next = index;
+            if old_next != free_head {
+                self.slots[old_next as usize].free.prev = index;
+            }
         }
+    }
+
+    fn free_cell_slot(&mut self, index: u32) {
+        self.link_to_free_list(index, self.cell_free_head);
+    }
+
+    fn free_atom_slot(&mut self, index: u32) {
+        self.link_to_free_list(index, self.atom_free_head);
     }
 }
 
 impl Default for Arena {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        // In debug mode with NYBBLENOCK_DEBUG_RC=1, verify all slots are freed
+        #[cfg(debug_assertions)]
+        {
+            if std::env::var("NYBBLENOCK_DEBUG_RC").is_ok() {
+                let max = self.max_rc();
+                if max > 0 {
+                    eprintln!("Warning: Arena dropped with max rc = {}", max);
+                }
+            }
+        }
     }
 }
 
@@ -198,6 +374,7 @@ mod tests {
         let mut arena = Arena::new();
         let idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         assert!(idx > 0);
+        assert!(arena.is_cell_index(idx));
         let (car, cdr) = arena.get_cell(idx).unwrap();
         assert_eq!(car.as_immediate(), Some(1));
         assert_eq!(cdr.as_immediate(), Some(2));
@@ -218,13 +395,45 @@ mod tests {
     }
 
     #[test]
+    fn test_indirect_atom() {
+        let mut arena = Arena::new();
+        let bytes = b"LARGE ATOM DATA";
+        let idx = arena.alloc_indirect_atom(bytes);
+        assert!(!arena.is_cell_index(idx));
+        assert_eq!(arena.get_indirect_atom(idx), Some(bytes.as_slice()));
+    }
+
+    #[test]
+    fn test_is_cell() {
+        let mut arena = Arena::new();
+        let cell_idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
+        let atom_idx = arena.alloc_indirect_atom(b"big");
+        
+        assert!(arena.is_cell(Noun::from_arena(cell_idx)));
+        assert!(!arena.is_cell(Noun::from_arena(atom_idx)));
+        assert!(!arena.is_cell(Noun::imm(42))); // immediate atom
+    }
+
+    #[test]
     fn test_refcount() {
         let mut arena = Arena::new();
         let idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
+        assert_eq!(arena.max_rc(), 1);
         arena.inc_rc(idx);
-        arena.dec_rc(idx); // rc = 1
-        assert!(arena.get_cell(idx).is_some());
-        arena.dec_rc(idx); // rc = 0, freed
-        // Slot is now on free list
+        assert_eq!(arena.max_rc(), 2);
+        arena.dec_rc(idx);
+        assert_eq!(arena.max_rc(), 1);
+        arena.dec_rc(idx);
+        assert_eq!(arena.max_rc(), 0);
+    }
+
+    #[test]
+    fn test_many_cells() {
+        let mut arena = Arena::new();
+        // Allocate more than one page worth
+        for i in 0..2000 {
+            let idx = arena.alloc_cell(Noun::imm(i), Noun::imm(i + 1));
+            assert!(arena.is_cell_index(idx));
+        }
     }
 }

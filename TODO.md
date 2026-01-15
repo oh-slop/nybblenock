@@ -4,14 +4,20 @@
 
 ### 1. Arena type tagging and large atoms
 
-Currently can't distinguish cells from indirect atoms in arena. This will cause UB when we add large atom support.
+~~Currently can't distinguish cells from indirect atoms in arena. This will cause UB when we add large atom support.~~
 
-**Solution:** Alternate 16KB pages of cells and indirect atoms. The `is_cell` check can test bits alongside the bit-31 arena flag. Reserve slot 0 in atom pages for a second free list.
+**DONE:** Arena now uses alternating 16KB pages:
+- Even pages (0, 2, 4, ...): cells
+- Odd pages (1, 3, 5, ...): indirect atoms
+- `is_cell_index()` checks `(index / 1024) % 2 == 0`
+- Separate free lists for cells (slot 0) and atoms (slot 1024)
 
-- [ ] Restructure arena into alternating cell/atom pages
-- [ ] Update `is_cell` to check page type
-- [ ] Implement indirect atom allocation
-- [ ] Add test: `'LARGE ATOM' ^?` should return `0` (it's stored as indirect atom, but conceptually an atom)
+- [x] Restructure arena into alternating cell/atom pages
+- [x] Update `is_cell` to check page type
+- [x] Implement indirect atom allocation
+- [x] Add tests for indirect atoms
+
+**Remaining:** Large atom *literals* (>28 bits) need special handling since simple encoding only has 28-bit immediates. Currently 4+ char strings overflow.
 
 **Future work (SPEC.md):** Use demand-zeroed anonymous mmap for the 4MB arena so it's just virtual memory until touched.
 

@@ -72,22 +72,22 @@ const ATOM_BUFFER_SIZE: usize = 128 * 1024 * 1024;
 static ATOM_BUFFER: std::sync::OnceLock<AtomBuffer> = std::sync::OnceLock::new();
 
 struct AtomBuffer {
-    /// Base pointer of the buffer (never changes)
-    base: *mut u8,
+    /// Base pointer of the buffer (for offset calculation)
+    base: *const u8,
     /// Mutex protecting the bump allocator state
     state: std::sync::Mutex<AtomBufferState>,
 }
 
 struct AtomBufferState {
-    /// Next offset to allocate from
-    next_offset: usize,
+    /// Remaining unallocated portion of the buffer
+    remaining: &'static mut [u8],
     /// Set for deduplication (stores offsets, not pointers)
     interned: std::collections::HashMap<u64, (u32, u32)>, // hash -> (offset, len)
 }
 
 // SAFETY: AtomBuffer only hands out &'static [u8] (immutable) references
-// to already-written regions, and mutations only happen under the mutex
-// to regions that haven't been handed out yet.
+// to already-written regions, and the mutable remaining slice is only
+// accessed under the mutex.
 unsafe impl Send for AtomBuffer {}
 unsafe impl Sync for AtomBuffer {}
 
@@ -96,11 +96,11 @@ impl AtomBuffer {
         // Allocate the buffer
         let boxed = vec![0u8; ATOM_BUFFER_SIZE].into_boxed_slice();
         let leaked: &'static mut [u8] = Box::leak(boxed);
-        let base = leaked.as_mut_ptr();
+        let base = leaked.as_ptr();
         AtomBuffer {
             base,
             state: std::sync::Mutex::new(AtomBufferState {
-                next_offset: 0,
+                remaining: leaked,
                 interned: std::collections::HashMap::new(),
             }),
         }
@@ -127,30 +127,33 @@ impl AtomBuffer {
             }
         }
         
-        // Align offset to 8 bytes for u64 access
-        let offset = (state.next_offset + 7) & !7;
-        assert!(offset + len <= ATOM_BUFFER_SIZE, "atom buffer exhausted");
-        
-        // Write the bytes
-        // SAFETY: We hold the mutex, and this region hasn't been handed out yet
-        unsafe {
-            let ptr = self.base.add(offset);
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+        // Align by discarding up to 7 bytes from remaining
+        let align_skip = state.remaining.as_ptr().align_offset(8).min(state.remaining.len());
+        if align_skip > 0 {
+            let remaining = std::mem::take(&mut state.remaining);
+            state.remaining = &mut remaining[align_skip..];
         }
         
-        // Update state (next allocation starts after this one)
-        state.next_offset = offset + len;
+        assert!(state.remaining.len() >= len, "atom buffer exhausted");
+        
+        // Take remaining, split it, put back the rest
+        let remaining = std::mem::take(&mut state.remaining);
+        let (allocated, rest) = remaining.split_at_mut(len);
+        allocated.copy_from_slice(bytes);
+        state.remaining = rest;
+        
+        // Calculate offset from base
+        let offset = allocated.as_ptr() as usize - self.base as usize;
         state.interned.insert(hash, (offset as u32, len as u32));
         
         (offset as u32, len as u32)
     }
 
     /// Reconstruct a slice from offset and length.
-    /// SAFETY: The slice must have been previously allocated via intern().
     fn get_slice(&self, offset: u32, len: u32) -> &'static [u8] {
+        // SAFETY: This region was previously split off from remaining and is now immutable
         unsafe {
-            let ptr = self.base.add(offset as usize);
-            std::slice::from_raw_parts(ptr, len as usize)
+            std::slice::from_raw_parts(self.base.add(offset as usize), len as usize)
         }
     }
 

@@ -18,7 +18,8 @@
 - [x] Add tests for indirect atoms
 - [x] Test `'ABCD' ^?` returns `1` (4-byte atoms work, still atoms)
 
-**Remaining:** Large atom *literals* (>4 bytes / >32 bits) need assembler support to allocate indirect atoms. Currently 5+ char strings fail at assembly time.
+**DONE:** Large string literals now work - assembler allocates indirect atoms.
+- `'LARGE ATOM' ^?` returns 1 (it's an atom)
 
 ### 2. Formula literal syntax `(foo bar)`
 

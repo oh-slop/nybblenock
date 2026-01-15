@@ -83,15 +83,14 @@ impl<'a> Vm<'a> {
     }
 
     /// Run until completion or error.
-    /// Returns an owned noun - caller is responsible for dec_rc.
-    pub fn run(&mut self) -> Result<Noun, VmError> {
+    /// Returns an owned NounRef.
+    pub fn run(&mut self) -> Result<NounRef<'a>, VmError> {
         loop {
             let instr = self.fetch();
             if instr.op == Op::Read && instr.imm == 0 {
                 // /0 = return
                 let entry = self.pop_entry()?;
-                let noun_ref = entry.to_ref(self.arena).into_owned();
-                return Ok(noun_ref.into_noun());
+                return Ok(entry.to_ref(self.arena).into_owned());
             }
             self.execute(instr)?;
         }
@@ -149,7 +148,7 @@ impl<'a> Vm<'a> {
                 drop(subject_entry.to_ref(self.arena));
                 
                 // Push result (owned from nested.run())
-                self.push_owned(result);
+                self.push_owned(result.into_noun());
             }
             Op::CellP => {
                 // ^? - push 0 if cell, 1 if atom
@@ -264,9 +263,9 @@ impl<'a> Vm<'a> {
             bytecode_to_code(&bytecode)
         };
         
-        // Run nested VM
+        // Run nested VM - extract noun since NounRef can't outlive local code
         let mut nested = Vm::new(self.arena, &code, subject);
-        nested.run()
+        Ok(nested.run()?.into_noun())
     }
 
     fn deep_equal(&self, a: Noun, b: Noun) -> bool {
@@ -333,7 +332,7 @@ mod tests {
         let arena = Arena::new();
         let program = code(&[(Op::Read, 1)]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(42));
-        assert_eq!(vm.run().unwrap(), Noun::imm(42));
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(42));
     }
 
     #[test]
@@ -342,7 +341,7 @@ mod tests {
         let arena = Arena::new();
         let program = code(&[(Op::Lit, 99)]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(0));
-        assert_eq!(vm.run().unwrap(), Noun::imm(99));
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(99));
     }
 
     #[test]
@@ -351,7 +350,7 @@ mod tests {
         let arena = Arena::new();
         let program = code(&[(Op::Inc, 0)]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(5));
-        assert_eq!(vm.run().unwrap(), Noun::imm(6));
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(6));
     }
 
     #[test]
@@ -361,7 +360,7 @@ mod tests {
         let program = code(&[(Op::Dup, 0), (Op::Cons, 0)]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
-        let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
+        let (car, cdr) = arena.get_cell(result.noun().arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(5));
         assert_eq!(cdr.as_immediate(), Some(5));
     }
@@ -379,7 +378,7 @@ mod tests {
         ]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
-        let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
+        let (car, cdr) = arena.get_cell(result.noun().arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(1));
         assert_eq!(cdr.as_immediate(), Some(5));
     }
@@ -395,7 +394,7 @@ mod tests {
         ]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
-        let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
+        let (car, cdr) = arena.get_cell(result.noun().arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(1));
         assert_eq!(cdr.as_immediate(), Some(5));
     }
@@ -410,7 +409,7 @@ mod tests {
         );
         let program = code(&[(Op::Read, 2)]);
         let mut vm = Vm::new(&arena, &program, Noun::from_arena(cell));
-        assert_eq!(vm.run().unwrap(), Noun::imm(1));
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(1));
     }
 
     #[test]
@@ -422,7 +421,7 @@ mod tests {
         );
         let program = code(&[(Op::CellP, 0)]);
         let mut vm = Vm::new(&arena, &program, Noun::from_arena(cell));
-        assert_eq!(vm.run().unwrap(), Noun::YES); // 0 = yes, is cell
+        assert_eq!(vm.run().unwrap().noun(), Noun::YES); // 0 = yes, is cell
     }
 
     #[test]
@@ -430,7 +429,7 @@ mod tests {
         let arena = Arena::new();
         let program = code(&[(Op::CellP, 0)]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(42));
-        assert_eq!(vm.run().unwrap(), Noun::NO); // 1 = no, not cell
+        assert_eq!(vm.run().unwrap().noun(), Noun::NO); // 1 = no, not cell
     }
 
     #[test]
@@ -441,7 +440,7 @@ mod tests {
             (Op::Eql, 0),
         ]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(42));
-        assert_eq!(vm.run().unwrap(), Noun::YES);
+        assert_eq!(vm.run().unwrap().noun(), Noun::YES);
     }
 
     #[test]
@@ -453,7 +452,7 @@ mod tests {
             (Op::Eql, 0),
         ]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(42));
-        assert_eq!(vm.run().unwrap(), Noun::NO);
+        assert_eq!(vm.run().unwrap().noun(), Noun::NO);
     }
 
     #[test]
@@ -471,7 +470,7 @@ mod tests {
             (Op::Lit, 102), // 'f'
         ]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(99));
-        assert_eq!(vm.run().unwrap(), Noun::imm(116)); // 't'
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(116)); // 't'
     }
 
     #[test]
@@ -487,7 +486,7 @@ mod tests {
             (Op::Lit, 102), // 'f'
         ]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(99));
-        assert_eq!(vm.run().unwrap(), Noun::imm(102)); // 'f'
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(102)); // 'f'
     }
 
     #[test]
@@ -499,7 +498,7 @@ mod tests {
             (Op::Lit, 99),
         ]);
         let mut vm = Vm::new(&arena, &program, Noun::imm(0));
-        assert_eq!(vm.run().unwrap(), Noun::imm(99));
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(99));
     }
 
     #[test]
@@ -507,7 +506,7 @@ mod tests {
         let arena = Arena::new();
         let program = code(&[(Op::Call, 0)]); // !0 = crash
         let mut vm = Vm::new(&arena, &program, Noun::imm(0));
-        assert_eq!(vm.run(), Err(VmError::Crash));
+        assert!(matches!(vm.run(), Err(VmError::Crash)));
     }
 
     #[test]
@@ -534,7 +533,7 @@ mod tests {
         ];
         
         let mut vm = Vm::new(&arena, &program, Noun::imm(5));
-        assert_eq!(vm.run().unwrap(), Noun::imm(7));
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(7));
     }
 
     #[test]
@@ -549,10 +548,10 @@ mod tests {
             let mut vm = Vm::new(&arena, &program, Noun::imm(5));
             let result = vm.run().unwrap();
             // Result is a cell, VM dropped but result still owns it
-            assert!(result.arena_index().is_some());
+            assert!(result.noun().arena_index().is_some());
             assert_eq!(arena.allocated_cells(), 1);
             // Manually dec_rc to free
-            arena.dec_rc(result.arena_index().unwrap());
+            arena.dec_rc(result.noun().arena_index().unwrap());
         }
         
         // Cell should be freed now
@@ -576,7 +575,7 @@ mod tests {
             let mut vm = Vm::new(&arena, &program, Noun::imm(5));
             let result = vm.run().unwrap();
             assert_eq!(arena.allocated_cells(), 2);
-            arena.dec_rc(result.arena_index().unwrap());
+            arena.dec_rc(result.noun().arena_index().unwrap());
         }
         
         // Both cells should be freed
@@ -601,15 +600,14 @@ mod tests {
         let result = vm.run().unwrap();
         
         // Outer cell has rc=1, inner cell has rc=2 (referenced by outer's car and cdr)
-        // But wait - with our new refcounting, let's check
         assert_eq!(arena.allocated_cells(), 2);
         
         // Get inner cell via /2
-        let inner = crate::tree::read(&arena, result, 2).unwrap();
+        let inner = crate::tree::read(&arena, result.noun(), 2).unwrap();
         assert!(inner.arena_index().is_some());
         
-        // Dec outer - should dec inner twice, freeing both
-        arena.dec_rc(result.arena_index().unwrap());
+        // Drop result - should dec outer, then dec inner twice, freeing both
+        drop(result);
         assert_eq!(arena.allocated_cells(), 0);
     }
 
@@ -639,7 +637,7 @@ mod tests {
         assert_eq!(arena.allocated_cells(), 1, "only inner remains");
         
         // Free the result
-        if let Some(idx) = result.arena_index() {
+        if let Some(idx) = result.noun().arena_index() {
             arena.dec_rc(idx);
         }
         assert_eq!(arena.max_rc(), 0, "all freed");

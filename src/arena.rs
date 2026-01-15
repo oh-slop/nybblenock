@@ -74,6 +74,15 @@ pub struct NounRef<'a> {
     owned: bool,
 }
 
+impl std::fmt::Debug for NounRef<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NounRef")
+            .field("noun", &self.noun)
+            .field("owned", &self.owned)
+            .finish()
+    }
+}
+
 impl<'a> NounRef<'a> {
     /// Create a ref with explicit ownership flag.
     pub fn new(arena: &'a Arena, noun: Noun, owned: bool) -> Self {

@@ -126,10 +126,8 @@ fn repl() -> ExitCode {
         let mut vm = Vm::new(&arena, &asm_result.code, subject);
         match vm.run() {
             Ok(result) => {
-                println!("=> {}", pretty(&arena, result));
-                if let Some(idx) = result.arena_index() {
-                    arena.dec_rc(idx);
-                }
+                println!("=> {}", pretty(&arena, result.noun()));
+                // result (NounRef) drops here, dec_rc's automatically
             }
             Err(e) => println!("! {:?}", e),
         }

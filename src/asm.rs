@@ -497,7 +497,7 @@ mod tests {
         let arena = Arena::new();
         let result = assemble(&arena, code).expect("assemble failed");
         let mut vm = Vm::new(&arena, &result.code, Noun::imm(subject));
-        vm.run()
+        Ok(vm.run()?.noun())
     }
 
     #[test]
@@ -540,7 +540,7 @@ mod tests {
         let arena = Arena::new();
         let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
-        let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
+        let (car, cdr) = arena.get_cell(result.noun().arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(5));
         assert_eq!(cdr.as_immediate(), Some(5));
     }
@@ -554,7 +554,7 @@ mod tests {
         let program = asm_result.code;
         let arena = Arena::new();
         let mut vm = Vm::new(&arena, &program, Noun::imm(99));
-        assert_eq!(vm.run().unwrap().as_immediate(), Some(b't' as u32));
+        assert_eq!(vm.run().unwrap().noun().as_immediate(), Some(b't' as u32));
     }
 
     #[test]
@@ -564,7 +564,7 @@ mod tests {
         let program = asm_result.code;
         let arena = Arena::new();
         let mut vm = Vm::new(&arena, &program, Noun::imm(99));
-        assert_eq!(vm.run().unwrap().as_immediate(), Some(b'f' as u32));
+        assert_eq!(vm.run().unwrap().noun().as_immediate(), Some(b'f' as u32));
     }
 
     #[test]
@@ -585,7 +585,7 @@ mod tests {
         let program = asm_result.code;
         let arena = Arena::new();
         let mut vm = Vm::new(&arena, &program, Noun::imm(42));
-        assert_eq!(vm.run().unwrap(), Noun::YES);
+        assert_eq!(vm.run().unwrap().noun(), Noun::YES);
     }
 
     #[test]
@@ -600,7 +600,7 @@ mod tests {
         let arena = Arena::new();
         let asm_result = assemble(&arena, "[ (+ +) ]*").expect("asm");
         let mut vm = Vm::new(&arena, &asm_result.code, Noun::imm(5));
-        assert_eq!(vm.run().unwrap(), Noun::imm(7));
+        assert_eq!(vm.run().unwrap().noun(), Noun::imm(7));
     }
 
     #[test]
@@ -613,8 +613,8 @@ mod tests {
         let asm1 = assemble(&arena, code1).expect("step1");
         let mut vm1 = Vm::new(&arena, &asm1.code, Noun::imm(0));
         let pair = vm1.run().unwrap();
-        assert!(arena.is_cell(pair), "step1: should be cell");
-        let cdr = crate::tree::read(&arena, pair, 3).unwrap();
+        assert!(arena.is_cell(pair.noun()), "step1: should be cell");
+        let cdr = crate::tree::read(&arena, pair.noun(), 3).unwrap();
         assert_eq!(cdr, Noun::imm(0), "step1: cdr should be 0");
         
         // Step 2: Test simple !2 - run formula from /2 of subject
@@ -626,7 +626,7 @@ mod tests {
         // [ (/3) . ] builds [formula 99]
         // !2 runs formula with subject [formula 99]
         // formula is /3, which reads cdr of subject = 99
-        assert_eq!(vm2.run().unwrap(), Noun::imm(99), "step2");
+        assert_eq!(vm2.run().unwrap().noun(), Noun::imm(99), "step2");
         
         // Step 3: read /2 then /3 from subject [formula n]
         let arena3 = Arena::new();
@@ -634,14 +634,14 @@ mod tests {
         let asm3 = assemble(&arena3, code3).expect("step3");
         let mut vm3 = Vm::new(&arena3, &asm3.code, Noun::imm(99));
         let res3 = vm3.run().unwrap();
-        assert!(res3.arena_index().is_some(), "step3: /2 should be formula");
+        assert!(res3.noun().arena_index().is_some(), "step3: /2 should be formula");
         
         // Step 4: Try !2 with a formula that just returns 42
         let arena4 = Arena::new();
         let code4 = "[ (42) . ] !2";
         let asm4 = assemble(&arena4, &code4).expect("step4");
         let mut vm4 = Vm::new(&arena4, &asm4.code, Noun::imm(0));
-        assert_eq!(vm4.run().unwrap(), Noun::imm(42), "step4");
+        assert_eq!(vm4.run().unwrap().noun(), Noun::imm(42), "step4");
         
         // Step 5: !2 with formula that reads /3 (cdr of subject)
         let arena5 = Arena::new();
@@ -650,7 +650,7 @@ mod tests {
         let mut vm5 = Vm::new(&arena5, &asm5.code, Noun::imm(123));
         // Build [formula 123], !2 runs formula with [formula 123]
         // Formula /3 reads cdr = 123
-        assert_eq!(vm5.run().unwrap(), Noun::imm(123), "step5: formula reads /3");
+        assert_eq!(vm5.run().unwrap().noun(), Noun::imm(123), "step5: formula reads /3");
         
         // Step 6: Test formula with conditional
         // Need to keep subject on stack: [ [ 3 ]= ]?{ ... }{ ... }
@@ -660,13 +660,13 @@ mod tests {
         let code6 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) ]*";
         let asm6 = assemble(&arena6, &code6).expect("step6");
         let mut vm6 = Vm::new(&arena6, &asm6.code, Noun::imm(3));
-        assert_eq!(vm6.run().unwrap(), Noun::imm(b'y' as u32), "step6: 3==3 -> y");
+        assert_eq!(vm6.run().unwrap().noun(), Noun::imm(b'y' as u32), "step6: 3==3 -> y");
         
         let arena7 = Arena::new();
         let code7 = "[ ([ [ 3 ]= ]?{ 'y' }{ 'n' }) ]*";
         let asm7 = assemble(&arena7, &code7).expect("step7");
         let mut vm7 = Vm::new(&arena7, &asm7.code, Noun::imm(5));
-        assert_eq!(vm7.run().unwrap(), Noun::imm(b'n' as u32), "step7: 5!=3 -> n");
+        assert_eq!(vm7.run().unwrap().noun(), Noun::imm(b'n' as u32), "step7: 5!=3 -> n");
     }
 
     #[test]

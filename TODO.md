@@ -2,26 +2,7 @@
 
 ## High Priority
 
-### 1. Arena type tagging and large atoms
-
-~~Currently can't distinguish cells from indirect atoms in arena. This will cause UB when we add large atom support.~~
-
-**DONE:** Arena now uses alternating 16KB pages:
-- Even pages (0, 2, 4, ...): cells
-- Odd pages (1, 3, 5, ...): indirect atoms
-- `is_cell_index()` checks `(index / 1024) % 2 == 0`
-- Separate free lists for cells (slot 0) and atoms (slot 1024)
-
-- [x] Restructure arena into alternating cell/atom pages
-- [x] Update `is_cell` to check page type
-- [x] Implement indirect atom allocation
-- [x] Add tests for indirect atoms
-- [x] Test `'ABCD' ^?` returns `1` (4-byte atoms work, still atoms)
-
-**DONE:** Large string literals now work - assembler allocates indirect atoms.
-- `'LARGE ATOM' ^?` returns 1 (it's an atom)
-
-### 2. Formula literal syntax `(foo bar)`
+### Formula literal syntax `(foo bar)`
 
 Not implemented. Needed for storing compiled code as data.
 
@@ -29,7 +10,7 @@ Not implemented. Needed for storing compiled code as data.
 - [ ] Compile contents to bytecode
 - [ ] Store in arena, emit pointer literal
 
-### 3. Formula execution (`]*` and `!x`)
+### Formula execution (`]*` and `!x`)
 
 Currently panics with `todo!`. This is the heart of Nock - enables recursion and loops.
 
@@ -44,7 +25,7 @@ todo!("formula execution not yet implemented")
 - [ ] Execute compiled formulas
 - [ ] Test: decrement via recursion
 
-### 4. Reference counting
+### Reference counting
 
 No Drop impls, no rc increments on stack operations. Need proper lifecycle management.
 
@@ -55,7 +36,7 @@ No Drop impls, no rc increments on stack operations. Need proper lifecycle manag
 - [ ] Test: `99 [ ] [ ] /2 0` should move rc: 0→0→1→1→2→1→0
   - Note: non-unique stack refs shouldn't count, so the pattern is about arena allocations
 
-### 5. Hash computation
+### Hash computation
 
 ```rust
 // src/arena.rs:78
@@ -68,7 +49,7 @@ Currently `deep_equal` is O(n) recursive. Should be O(1) with cached hashes.
 - [ ] Use hash for fast equality short-circuit
 - [ ] Use hash as memoization key
 
-### 6. System calls (`\x`)
+### System calls (`\x`)
 
 ```rust
 // src/vm.rs:147-148
@@ -81,7 +62,7 @@ todo!("sys call {}", instr.imm);
 
 ## Medium Priority
 
-### 7. Stack depth validation
+### Stack depth validation
 
 Spec says all branches must converge at equal depth, and this is statically checkable since all jumps are forward-only.
 
@@ -89,7 +70,7 @@ Spec says all branches must converge at equal depth, and this is statically chec
 - [ ] Verify branch convergence
 - [ ] Error on underflow/mismatch
 
-### 8. Compact binary encoding
+### Compact binary encoding
 
 Need to convert simple-encoded (instruction-indexed) jumps to byte-indexed.
 
@@ -127,7 +108,7 @@ Instruction indices → byte offsets:
 
 ## Low Priority / Future Work
 
-### 9. Hints (`]~` and `~;`)
+### Hints (`]~` and `~;`)
 
 Basic implementation exists but hint stack not properly managed.
 
@@ -136,16 +117,7 @@ Basic implementation exists but hint stack not properly managed.
 - [ ] `'eql'` hint for memoization
 - [ ] Location hints for stack traces
 
-### 10. Rust edition upgrade
-
-~~Currently on Rust 1.75.0 (Dec 2023), edition 2021. Edition 2024 unavailable.~~
-
-**DONE:** Upgraded to Rust 1.92.0, edition 2024.
-
-- [x] Upgrade rustc when newer version available
-- [x] Switch to `edition = "2024"` in Cargo.toml
-
-### 11. Performance
+### Performance
 
 From SPEC.md future work:
 

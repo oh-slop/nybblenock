@@ -120,28 +120,28 @@ pub enum TestResult {
 /// Run a single test case.
 pub fn run_test(test: &TestCase) -> TestResult {
     // Parse input noun
-    let mut arena = Arena::new();
-    let input = match parse::parse(&mut arena, &test.input) {
+    let arena = Arena::new();
+    let input = match parse::parse(&arena, &test.input) {
         Ok(n) => n,
         Err(e) => return TestResult::ParseError(e),
     };
     
     // Assemble code
-    let program = match asm::assemble(&test.code) {
-        Ok(p) => p,
+    let asm_result = match asm::assemble(&arena, &test.code) {
+        Ok(r) => r,
         Err(e) => return TestResult::AsmError(e),
     };
     
     // Run VM
-    let mut vm = Vm::new(&mut arena, &program, input);
+    let mut vm = Vm::new(&arena, &asm_result.code, input);
     let result = vm.run();
     
     match (&test.expected, result) {
         (Expected::Noun(expected_str), Ok(actual)) => {
             let actual_str = parse::pretty(&arena, actual);
             // Parse expected and compare
-            let mut arena2 = Arena::new();
-            match parse::parse(&mut arena2, expected_str) {
+            let arena2 = Arena::new();
+            match parse::parse(&arena2, expected_str) {
                 Ok(_expected_noun) => {
                     // Compare string representations for now
                     // (proper comparison would need shared arena)

@@ -17,13 +17,13 @@ pub enum ParseError {
 }
 
 /// Parse a noun from a string.
-pub fn parse(arena: &mut Arena, input: &str) -> Result<Noun, ParseError> {
+pub fn parse(arena: &Arena, input: &str) -> Result<Noun, ParseError> {
     let mut chars = input.chars().peekable();
     parse_noun(arena, &mut chars)
 }
 
 fn parse_noun(
-    arena: &mut Arena,
+    arena: &Arena,
     chars: &mut std::iter::Peekable<std::str::Chars>,
 ) -> Result<Noun, ParseError> {
     skip_whitespace(chars);
@@ -37,7 +37,7 @@ fn parse_noun(
 }
 
 fn parse_cell(
-    arena: &mut Arena,
+    arena: &Arena,
     chars: &mut std::iter::Peekable<std::str::Chars>,
 ) -> Result<Noun, ParseError> {
     chars.next(); // consume '['
@@ -135,22 +135,22 @@ mod tests {
 
     #[test]
     fn test_parse_atom() {
-        let mut arena = Arena::new();
-        let n = parse(&mut arena, "42").unwrap();
+        let arena = Arena::new();
+        let n = parse(&arena, "42").unwrap();
         assert_eq!(n.as_immediate(), Some(42));
     }
 
     #[test]
     fn test_parse_hex() {
-        let mut arena = Arena::new();
-        let n = parse(&mut arena, "0x2a").unwrap();
+        let arena = Arena::new();
+        let n = parse(&arena, "0x2a").unwrap();
         assert_eq!(n.as_immediate(), Some(42));
     }
 
     #[test]
     fn test_parse_cell() {
-        let mut arena = Arena::new();
-        let n = parse(&mut arena, "[1 2]").unwrap();
+        let arena = Arena::new();
+        let n = parse(&arena, "[1 2]").unwrap();
         let (car, cdr) = arena.get_cell(n.arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(1));
         assert_eq!(cdr.as_immediate(), Some(2));
@@ -158,26 +158,26 @@ mod tests {
 
     #[test]
     fn test_parse_nested() {
-        let mut arena = Arena::new();
-        let n = parse(&mut arena, "[[1 2] [3 4]]").unwrap();
+        let arena = Arena::new();
+        let n = parse(&arena, "[[1 2] [3 4]]").unwrap();
         assert_eq!(pretty(&arena, n), "[[1 2] [3 4]]");
     }
 
     #[test]
     fn test_parse_whitespace() {
-        let mut arena = Arena::new();
-        let n = parse(&mut arena, "  [ 1   2 ]  ").unwrap();
+        let arena = Arena::new();
+        let n = parse(&arena, "  [ 1   2 ]  ").unwrap();
         assert_eq!(pretty(&arena, n), "[1 2]");
     }
 
     #[test]
     fn test_roundtrip() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let inputs = vec!["0", "42", "[1 2]", "[[1 2] 3]", "[1 [2 3]]", "[[1 2] [3 4]]"];
         for input in inputs {
-            let n = parse(&mut arena, input).unwrap();
+            let n = parse(&arena, input).unwrap();
             let output = pretty(&arena, n);
-            let n2 = parse(&mut arena, &output).unwrap();
+            let n2 = parse(&arena, &output).unwrap();
             let output2 = pretty(&arena, n2);
             assert_eq!(output, output2, "roundtrip failed for {}", input);
         }

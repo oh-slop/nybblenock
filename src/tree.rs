@@ -55,7 +55,7 @@ fn step(arena: &Arena, n: Noun, go_tail: bool) -> Result<Noun, TreeError> {
 mod tests {
     use super::*;
 
-    fn make_tree(arena: &mut Arena) -> Noun {
+    fn make_tree(arena: &Arena) -> Noun {
         // [[1 2] [3 4]]
         let left = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         let right = arena.alloc_cell(Noun::imm(3), Noun::imm(4));
@@ -65,16 +65,16 @@ mod tests {
 
     #[test]
     fn test_read_1() {
-        let mut arena = Arena::new();
-        let tree = make_tree(&mut arena);
+        let arena = Arena::new();
+        let tree = make_tree(&arena);
         let result = read(&arena, tree, 1).unwrap();
         assert_eq!(result, tree);
     }
 
     #[test]
     fn test_read_2_3() {
-        let mut arena = Arena::new();
-        let tree = make_tree(&mut arena);
+        let arena = Arena::new();
+        let tree = make_tree(&arena);
         
         // /2 = head = [1 2]
         let head = read(&arena, tree, 2).unwrap();
@@ -87,8 +87,8 @@ mod tests {
 
     #[test]
     fn test_read_deep() {
-        let mut arena = Arena::new();
-        let tree = make_tree(&mut arena);
+        let arena = Arena::new();
+        let tree = make_tree(&arena);
         
         // /4 = head of head = 1
         assert_eq!(read(&arena, tree, 4).unwrap().as_immediate(), Some(1));

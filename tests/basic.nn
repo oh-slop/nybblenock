@@ -109,3 +109,8 @@
 0
 'ABCD' ^?
 1
+
+# Large string (>4 bytes) is indirect atom, ^? still returns 1
+0
+'LARGE ATOM' ^?
+1

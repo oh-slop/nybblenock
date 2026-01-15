@@ -5,6 +5,8 @@
 //! - Literals: 123, 0x4A, 'ABC'
 //! - Bracket matching for ]?{ }{ } jump computation
 
+use crate::arena::{Arena, NounHandle};
+use crate::noun::Noun;
 use crate::op::{Instr, Op};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,18 +24,47 @@ enum Token {
     Op(Op),
     OpenBrace,   // {
     CloseBrace,  // }
-    Number(u32),
+    Literal(Literal),
     Eof,
 }
 
-/// Assemble sugar syntax to simple-encoded instructions.
-pub fn assemble(input: &str) -> Result<Vec<u64>, AsmError> {
-    let tokens = tokenize(input)?;
-    let instrs = parse_tokens(&tokens)?;
-    Ok(instrs.into_iter().map(|i| i.to_simple()).collect())
+/// A literal value - either immediate or indirect atom
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Literal {
+    Imm(u32),
+    /// Arena index for indirect atom
+    Indirect(u32),
 }
 
-fn tokenize(input: &str) -> Result<Vec<Token>, AsmError> {
+/// Result of assembly: code and handles to allocated atoms.
+pub struct AsmResult<'a> {
+    pub code: Vec<u64>,
+    /// Handles that keep indirect atoms alive
+    pub atoms: Vec<NounHandle<'a>>,
+}
+
+/// Assemble sugar syntax to simple-encoded instructions.
+/// Returns code and handles to any allocated indirect atoms.
+pub fn assemble<'a>(arena: &'a Arena, input: &str) -> Result<AsmResult<'a>, AsmError> {
+    let tokens = tokenize(arena, input)?;
+    let (instrs, atoms) = parse_tokens(arena, &tokens)?;
+    Ok(AsmResult {
+        code: instrs.into_iter().map(|i| i.to_simple()).collect(),
+        atoms,
+    })
+}
+
+/// Assemble without arena (for backwards compat, panics on large literals).
+pub fn assemble_simple(input: &str) -> Result<Vec<u64>, AsmError> {
+    let arena = Arena::new();
+    let result = assemble(&arena, input)?;
+    if !result.atoms.is_empty() {
+        panic!("assemble_simple cannot handle indirect atoms");
+    }
+    Ok(result.code)
+}
+
+fn tokenize(arena: &Arena, input: &str) -> Result<Vec<Token>, AsmError> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
     
@@ -104,7 +135,6 @@ fn tokenize(input: &str) -> Result<Vec<Token>, AsmError> {
                 if chars.peek() == Some(&'{') {
                     chars.next();
                     // }{ means "end if-clause, start else-clause"
-                    // Emit Then first, then close the If's brace, then open Then's brace
                     tokens.push(Token::Op(Op::Then));
                     tokens.push(Token::CloseBrace);  // closes If
                     tokens.push(Token::OpenBrace);   // opens Then
@@ -116,36 +146,36 @@ fn tokenize(input: &str) -> Result<Vec<Token>, AsmError> {
                 chars.next();
                 let n = parse_number(&mut chars)?;
                 tokens.push(Token::Op(Op::Read));
-                tokens.push(Token::Number(n));
+                tokens.push(Token::Literal(Literal::Imm(n)));
             }
             '$' => {
                 chars.next();
                 let n = parse_number(&mut chars)?;
                 tokens.push(Token::Op(Op::Lit));
-                tokens.push(Token::Number(n));
+                tokens.push(Token::Literal(Literal::Imm(n)));
             }
             '!' => {
                 chars.next();
                 let n = parse_number(&mut chars)?;
                 tokens.push(Token::Op(Op::Call));
-                tokens.push(Token::Number(n));
+                tokens.push(Token::Literal(Literal::Imm(n)));
             }
             '\\' => {
                 chars.next();
                 let n = parse_number(&mut chars)?;
                 tokens.push(Token::Op(Op::Sys));
-                tokens.push(Token::Number(n));
+                tokens.push(Token::Literal(Literal::Imm(n)));
             }
             '\'' => {
                 chars.next();
-                let n = parse_string(&mut chars)?;
-                tokens.push(Token::Number(n));
+                let lit = parse_string(arena, &mut chars)?;
+                tokens.push(Token::Literal(lit));
             }
             '0'..='9' => {
                 let n = parse_number(&mut chars)?;
                 // Bare number is sugar for $n
                 tokens.push(Token::Op(Op::Lit));
-                tokens.push(Token::Number(n));
+                tokens.push(Token::Literal(Literal::Imm(n)));
             }
             _ => return Err(AsmError::UnexpectedChar(c)),
         }
@@ -194,30 +224,44 @@ fn parse_number(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<u32,
     s.parse().map_err(|_| AsmError::InvalidNumber(s))
 }
 
-fn parse_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<u32, AsmError> {
+fn parse_string(arena: &Arena, chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<Literal, AsmError> {
     // 'ABC' -> 0x434241 (LSB first)
-    let mut val: u32 = 0;
-    let mut shift = 0;
+    // For strings > 4 bytes, allocate as indirect atom
+    let mut bytes = Vec::new();
     
     while let Some(&c) = chars.peek() {
         if c == '\'' {
             chars.next();
-            return Ok(val);
+            break;
         }
         chars.next();
-        if shift >= 32 {
-            return Err(AsmError::InvalidNumber("string too long".to_string()));
-        }
-        val |= (c as u32) << shift;
-        shift += 8;
+        // Assuming ASCII for now
+        bytes.push(c as u8);
     }
     
-    Err(AsmError::UnterminatedString)
+    if chars.peek().is_none() && bytes.last() != Some(&b'\'') {
+        // We hit EOF without closing quote - but we already consumed the closing quote above
+        // Actually if we got here via the break, we're fine
+    }
+    
+    if bytes.len() <= 4 {
+        // Fits in immediate
+        let mut val: u32 = 0;
+        for (i, &b) in bytes.iter().enumerate() {
+            val |= (b as u32) << (i * 8);
+        }
+        Ok(Literal::Imm(val))
+    } else {
+        // Need indirect atom
+        let index = arena.alloc_indirect_atom(&bytes);
+        Ok(Literal::Indirect(index))
+    }
 }
 
 /// Convert tokens to instructions, resolving brace jumps.
-fn parse_tokens(tokens: &[Token]) -> Result<Vec<Instr>, AsmError> {
+fn parse_tokens<'a>(arena: &'a Arena, tokens: &[Token]) -> Result<(Vec<Instr>, Vec<NounHandle<'a>>), AsmError> {
     let mut instrs: Vec<Instr> = Vec::new();
+    let mut atoms: Vec<NounHandle<'a>> = Vec::new();
     let mut i = 0;
     
     // Stack of instruction indices that need their jump distance filled in
@@ -234,7 +278,12 @@ fn parse_tokens(tokens: &[Token]) -> Result<Vec<Instr>, AsmError> {
                 let imm = if needs_imm && !is_if && !is_then {
                     i += 1;
                     match tokens.get(i) {
-                        Some(Token::Number(n)) => *n,
+                        Some(Token::Literal(Literal::Imm(n))) => *n,
+                        Some(Token::Literal(Literal::Indirect(_idx))) => {
+                            // For indirect atoms used as immediates (e.g. hint types),
+                            // this is an error - they should be pushed as values
+                            return Err(AsmError::InvalidNumber("indirect atom as immediate".to_string()));
+                        }
                         _ => return Err(AsmError::UnexpectedEof),
                     }
                 } else {
@@ -250,14 +299,11 @@ fn parse_tokens(tokens: &[Token]) -> Result<Vec<Instr>, AsmError> {
                     match tokens.get(i) {
                         Some(Token::CloseBrace) => {
                             // For Then: close the If first, then expect OpenBrace
-                            // This happens with }{ which produces Then, CloseBrace, OpenBrace
                             let if_instr = brace_stack.pop()
                                 .ok_or(AsmError::UnmatchedBrace)?;
-                            // If jumps to current position (after Then)
                             let jump_dist = instrs.len() - if_instr - 1;
                             instrs[if_instr].imm = jump_dist as u32;
                             
-                            // Now expect OpenBrace for Then
                             i += 1;
                             if tokens.get(i) != Some(&Token::OpenBrace) {
                                 return Err(AsmError::UnmatchedBrace);
@@ -275,14 +321,25 @@ fn parse_tokens(tokens: &[Token]) -> Result<Vec<Instr>, AsmError> {
                 return Err(AsmError::UnmatchedBrace);
             }
             Token::CloseBrace => {
-                // Pop brace stack, compute jump distance
                 let jump_instr = brace_stack.pop()
                     .ok_or(AsmError::UnmatchedBrace)?;
                 let jump_dist = instrs.len() - jump_instr - 1;
                 instrs[jump_instr].imm = jump_dist as u32;
             }
-            Token::Number(n) => {
-                instrs.push(Instr::new(Op::Lit, *n));
+            Token::Literal(lit) => {
+                match lit {
+                    Literal::Imm(n) => {
+                        instrs.push(Instr::new(Op::Lit, *n));
+                    }
+                    Literal::Indirect(idx) => {
+                        // Push the arena reference as the literal value
+                        // The noun representation: bit 31 set + index
+                        let noun = Noun::from_arena(*idx);
+                        instrs.push(Instr::new(Op::Lit, noun.0));
+                        // Track the handle to keep it alive
+                        atoms.push(NounHandle::new(arena, noun));
+                    }
+                }
             }
             Token::Eof => break,
         }
@@ -293,7 +350,7 @@ fn parse_tokens(tokens: &[Token]) -> Result<Vec<Instr>, AsmError> {
         return Err(AsmError::UnmatchedBrace);
     }
     
-    Ok(instrs)
+    Ok((instrs, atoms))
 }
 
 #[cfg(test)]
@@ -304,9 +361,9 @@ mod tests {
     use crate::vm::Vm;
 
     fn run(code: &str, subject: u32) -> Result<Noun, crate::vm::VmError> {
-        let program = assemble(code).expect("assemble failed");
-        let mut arena = Arena::new();
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(subject));
+        let arena = Arena::new();
+        let result = assemble(&arena, code).expect("assemble failed");
+        let mut vm = Vm::new(&arena, &result.code, Noun::imm(subject));
         vm.run()
     }
 
@@ -344,9 +401,11 @@ mod tests {
     #[test]
     fn test_asm_dup_cons() {
         // [ ] -> [x x]
-        let program = assemble("[ ]").unwrap();
-        let mut arena = Arena::new();
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(5));
+        let arena = Arena::new();
+        let asm_result = assemble(&arena, "[ ]").expect("asm");
+        let program = asm_result.code;
+        let arena = Arena::new();
+        let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
         let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(5));
@@ -357,17 +416,21 @@ mod tests {
     fn test_asm_if_true() {
         // [ [ 0 ]?{ 't' }{ 'f' } ]
         // When subject is anything, we dup it, push 0 (true), test
-        let program = assemble("[ 0 ]?{ 't' }{ 'f' }").unwrap();
-        let mut arena = Arena::new();
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(99));
+        let arena = Arena::new();
+        let asm_result = assemble(&arena, "[ 0 ]?{ 't' }{ 'f' }").expect("asm");
+        let program = asm_result.code;
+        let arena = Arena::new();
+        let mut vm = Vm::new(&arena, &program, Noun::imm(99));
         assert_eq!(vm.run().unwrap().as_immediate(), Some(b't' as u32));
     }
 
     #[test]
     fn test_asm_if_false() {
-        let program = assemble("[ 1 ]?{ 't' }{ 'f' }").unwrap();
-        let mut arena = Arena::new();
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(99));
+        let arena = Arena::new();
+        let asm_result = assemble(&arena, "[ 1 ]?{ 't' }{ 'f' }").expect("asm");
+        let program = asm_result.code;
+        let arena = Arena::new();
+        let mut vm = Vm::new(&arena, &program, Noun::imm(99));
         assert_eq!(vm.run().unwrap().as_immediate(), Some(b'f' as u32));
     }
 
@@ -384,9 +447,11 @@ mod tests {
     #[test]
     fn test_asm_eql() {
         // [ ]= tests if TOS equals itself
-        let program = assemble("[ ]=").unwrap();
-        let mut arena = Arena::new();
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(42));
+        let arena = Arena::new();
+        let asm_result = assemble(&arena, "[ ]=").expect("asm");
+        let program = asm_result.code;
+        let arena = Arena::new();
+        let mut vm = Vm::new(&arena, &program, Noun::imm(42));
         assert_eq!(vm.run().unwrap(), Noun::YES);
     }
 

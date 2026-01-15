@@ -106,8 +106,8 @@ fn repl() -> ExitCode {
         let code_str = code_str.trim();
         
         // Parse and run
-        let mut arena = Arena::new();
-        let subject = match parse(&mut arena, subject_str) {
+        let arena = Arena::new();
+        let subject = match parse(&arena, subject_str) {
             Ok(n) => n,
             Err(e) => {
                 println!("Parse error: {:?}", e);
@@ -115,15 +115,15 @@ fn repl() -> ExitCode {
             }
         };
         
-        let program = match assemble(code_str) {
-            Ok(p) => p,
+        let asm_result = match assemble(&arena, code_str) {
+            Ok(r) => r,
             Err(e) => {
                 println!("Asm error: {:?}", e);
                 continue;
             }
         };
         
-        let mut vm = Vm::new(&mut arena, &program, subject);
+        let mut vm = Vm::new(&arena, &asm_result.code, subject);
         match vm.run() {
             Ok(result) => println!("=> {}", pretty(&arena, result)),
             Err(e) => println!("! {:?}", e),

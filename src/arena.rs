@@ -10,6 +10,7 @@
 //! - FreeSlot: { 0, 0, prev, next }
 
 use crate::noun::Noun;
+use std::cell::{Ref, RefCell};
 
 /// Slots per 16KB page
 pub const SLOTS_PER_PAGE: u32 = 1024;
@@ -50,7 +51,12 @@ pub struct FreeSlot {
 }
 
 /// The arena for allocating cells and indirect atoms.
+/// Uses interior mutability so multiple references can allocate.
 pub struct Arena {
+    inner: RefCell<ArenaInner>,
+}
+
+struct ArenaInner {
     slots: Vec<Slot>,
     /// Free list head for cells (slot 0 of page 0)
     cell_free_head: u32,
@@ -58,6 +64,43 @@ pub struct Arena {
     atom_free_head: u32,
     /// Buffer for large atom data
     atom_data: Vec<u8>,
+}
+
+/// A handle to a noun that decrements refcount on drop.
+pub struct NounHandle<'a> {
+    arena: &'a Arena,
+    noun: Noun,
+}
+
+impl<'a> NounHandle<'a> {
+    pub fn new(arena: &'a Arena, noun: Noun) -> Self {
+        // Increment refcount if arena ref
+        if let Some(idx) = noun.arena_index() {
+            arena.inc_rc(idx);
+        }
+        NounHandle { arena, noun }
+    }
+
+    /// Get the underlying noun without consuming the handle.
+    pub fn noun(&self) -> Noun {
+        self.noun
+    }
+
+    /// Consume the handle and return the noun without decrementing refcount.
+    /// Caller takes ownership of the refcount.
+    pub fn into_noun(self) -> Noun {
+        let noun = self.noun;
+        std::mem::forget(self);
+        noun
+    }
+}
+
+impl Drop for NounHandle<'_> {
+    fn drop(&mut self) {
+        if let Some(idx) = self.noun.arena_index() {
+            self.arena.dec_rc(idx);
+        }
+    }
 }
 
 impl Arena {
@@ -88,10 +131,12 @@ impl Arena {
         };
         
         Arena {
-            slots,
-            cell_free_head: 0,
-            atom_free_head: SLOTS_PER_PAGE,
-            atom_data: Vec::with_capacity(64 * 1024),
+            inner: RefCell::new(ArenaInner {
+                slots,
+                cell_free_head: 0,
+                atom_free_head: SLOTS_PER_PAGE,
+                atom_data: Vec::with_capacity(64 * 1024),
+            }),
         }
     }
 
@@ -111,9 +156,10 @@ impl Arena {
     }
 
     /// Allocate a new cell, returns arena index.
-    pub fn alloc_cell(&mut self, car: Noun, cdr: Noun) -> u32 {
-        let index = self.alloc_cell_slot();
-        self.slots[index as usize] = Slot {
+    pub fn alloc_cell(&self, car: Noun, cdr: Noun) -> u32 {
+        let mut inner = self.inner.borrow_mut();
+        let index = inner.alloc_cell_slot();
+        inner.slots[index as usize] = Slot {
             cell: CellSlot {
                 rc: 1,
                 hash: 0, // TODO: compute hash
@@ -123,20 +169,21 @@ impl Arena {
         };
         // Increment refcounts of children
         if let Some(i) = car.arena_index() {
-            self.inc_rc(i);
+            inner.inc_rc(i);
         }
         if let Some(i) = cdr.arena_index() {
-            self.inc_rc(i);
+            inner.inc_rc(i);
         }
         index
     }
 
     /// Allocate an indirect atom for bytes that don't fit in 31 bits.
-    pub fn alloc_indirect_atom(&mut self, bytes: &[u8]) -> u32 {
-        let index = self.alloc_atom_slot();
-        let ptr = self.atom_data.len() as u32;
-        self.atom_data.extend_from_slice(bytes);
-        self.slots[index as usize] = Slot {
+    pub fn alloc_indirect_atom(&self, bytes: &[u8]) -> u32 {
+        let mut inner = self.inner.borrow_mut();
+        let index = inner.alloc_atom_slot();
+        let ptr = inner.atom_data.len() as u32;
+        inner.atom_data.extend_from_slice(bytes);
+        inner.slots[index as usize] = Slot {
             atom: IndirectAtomSlot {
                 rc: 1,
                 hash: 0, // TODO: compute hash
@@ -152,11 +199,12 @@ impl Arena {
         if !self.is_cell_index(index) {
             return None;
         }
-        if index == 0 || index as usize >= self.slots.len() {
+        let inner = self.inner.borrow();
+        if index == 0 || index as usize >= inner.slots.len() {
             return None;
         }
         unsafe {
-            let slot = &self.slots[index as usize];
+            let slot = &inner.slots[index as usize];
             if slot.cell.rc == 0 {
                 return None; // free slot
             }
@@ -165,26 +213,43 @@ impl Arena {
     }
 
     /// Get an indirect atom's bytes.
-    pub fn get_indirect_atom(&self, index: u32) -> Option<&[u8]> {
+    pub fn get_indirect_atom(&self, index: u32) -> Option<Ref<'_, [u8]>> {
         if self.is_cell_index(index) {
             return None;
         }
-        if index as usize >= self.slots.len() {
+        let inner = self.inner.borrow();
+        if index as usize >= inner.slots.len() {
             return None;
         }
         unsafe {
-            let slot = &self.slots[index as usize];
+            let slot = &inner.slots[index as usize];
             if slot.atom.rc == 0 {
                 return None; // free slot
             }
             let start = slot.atom.ptr as usize;
             let end = start + slot.atom.len as usize;
-            Some(&self.atom_data[start..end])
+            Some(Ref::map(inner, |i| &i.atom_data[start..end]))
         }
     }
 
     /// Increment reference count.
-    pub fn inc_rc(&mut self, index: u32) {
+    pub fn inc_rc(&self, index: u32) {
+        self.inner.borrow_mut().inc_rc(index);
+    }
+
+    /// Decrement reference count, free if zero.
+    pub fn dec_rc(&self, index: u32) {
+        self.inner.borrow_mut().dec_rc(index, self);
+    }
+
+    /// Get the maximum reference count of any allocated slot (for debugging).
+    pub fn max_rc(&self) -> u32 {
+        self.inner.borrow().max_rc()
+    }
+}
+
+impl ArenaInner {
+    fn inc_rc(&mut self, index: u32) {
         // Skip free list sentinels
         if index == 0 || index == SLOTS_PER_PAGE {
             return;
@@ -194,13 +259,12 @@ impl Arena {
         }
     }
 
-    /// Decrement reference count, free if zero.
-    pub fn dec_rc(&mut self, index: u32) {
+    fn dec_rc(&mut self, index: u32, arena: &Arena) {
         // Skip free list sentinels
         if index == 0 || index == SLOTS_PER_PAGE {
             return;
         }
-        let is_cell = self.is_cell_index(index);
+        let is_cell = arena.is_cell_index(index);
         unsafe {
             let slot = &mut self.slots[index as usize];
             if slot.cell.rc == 0 {
@@ -214,10 +278,10 @@ impl Arena {
                     let cdr = Noun(slot.cell.cdr);
                     self.free_cell_slot(index);
                     if let Some(i) = car.arena_index() {
-                        self.dec_rc(i);
+                        self.dec_rc(i, arena);
                     }
                     if let Some(i) = cdr.arena_index() {
-                        self.dec_rc(i);
+                        self.dec_rc(i, arena);
                     }
                 } else {
                     // Indirect atom - just free the slot
@@ -228,8 +292,7 @@ impl Arena {
         }
     }
 
-    /// Get the maximum reference count of any allocated slot (for debugging).
-    pub fn max_rc(&self) -> u32 {
+    fn max_rc(&self) -> u32 {
         let mut max = 0;
         for (i, slot) in self.slots.iter().enumerate() {
             // Skip free list sentinels
@@ -356,7 +419,7 @@ impl Drop for Arena {
         #[cfg(debug_assertions)]
         {
             if std::env::var("NYBBLENOCK_DEBUG_RC").is_ok() {
-                let max = self.max_rc();
+                let max = self.inner.borrow().max_rc();
                 if max > 0 {
                     eprintln!("Warning: Arena dropped with max rc = {}", max);
                 }
@@ -371,7 +434,7 @@ mod tests {
 
     #[test]
     fn test_alloc_cell() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         assert!(idx > 0);
         assert!(arena.is_cell_index(idx));
@@ -382,7 +445,7 @@ mod tests {
 
     #[test]
     fn test_nested_cells() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let inner = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         let outer = arena.alloc_cell(Noun::from_arena(inner), Noun::imm(3));
         
@@ -396,16 +459,16 @@ mod tests {
 
     #[test]
     fn test_indirect_atom() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let bytes = b"LARGE ATOM DATA";
         let idx = arena.alloc_indirect_atom(bytes);
         assert!(!arena.is_cell_index(idx));
-        assert_eq!(arena.get_indirect_atom(idx), Some(bytes.as_slice()));
+        assert_eq!(&*arena.get_indirect_atom(idx).unwrap(), bytes);
     }
 
     #[test]
     fn test_is_cell() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let cell_idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         let atom_idx = arena.alloc_indirect_atom(b"big");
         
@@ -416,7 +479,7 @@ mod tests {
 
     #[test]
     fn test_refcount() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let idx = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         assert_eq!(arena.max_rc(), 1);
         arena.inc_rc(idx);
@@ -429,7 +492,7 @@ mod tests {
 
     #[test]
     fn test_many_cells() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         // Allocate more than one page worth
         for i in 0..2000 {
             let idx = arena.alloc_cell(Noun::imm(i), Noun::imm(i + 1));

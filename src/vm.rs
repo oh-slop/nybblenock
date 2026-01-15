@@ -24,7 +24,7 @@ impl From<tree::TreeError> for VmError {
 
 /// A running VM instance.
 pub struct Vm<'a> {
-    arena: &'a mut Arena,
+    arena: &'a Arena,
     stack: Vec<Noun>,
     /// Simple-encoded program (u64 words)
     code: &'a [u64],
@@ -32,7 +32,7 @@ pub struct Vm<'a> {
 }
 
 impl<'a> Vm<'a> {
-    pub fn new(arena: &'a mut Arena, code: &'a [u64], subject: Noun) -> Self {
+    pub fn new(arena: &'a Arena, code: &'a [u64], subject: Noun) -> Self {
         Vm {
             arena,
             stack: vec![subject],
@@ -74,8 +74,9 @@ impl<'a> Vm<'a> {
             }
             Op::Lit => {
                 // $x - replace TOS with literal
+                // The immediate can be either a direct atom or an arena reference
                 self.pop()?;
-                self.push(Noun::imm(instr.imm));
+                self.push(Noun(instr.imm));
             }
             Op::Run => {
                 // ]* - pop formula and subject, eval
@@ -229,36 +230,36 @@ mod tests {
     #[test]
     fn test_identity() {
         // /1 - return the subject
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[(Op::Read, 1)]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(42));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(42));
         assert_eq!(vm.run().unwrap(), Noun::imm(42));
     }
 
     #[test]
     fn test_lit() {
         // $99 - replace with literal
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[(Op::Lit, 99)]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(0));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(0));
         assert_eq!(vm.run().unwrap(), Noun::imm(99));
     }
 
     #[test]
     fn test_inc() {
         // + - increment
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[(Op::Inc, 0)]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(5));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         assert_eq!(vm.run().unwrap(), Noun::imm(6));
     }
 
     #[test]
     fn test_dup_cons() {
         // [ ] - dup then cons: 5 -> [5 5]
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[(Op::Dup, 0), (Op::Cons, 0)]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(5));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
         let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(5));
@@ -269,14 +270,14 @@ mod tests {
     fn test_exch() {
         // [ 1 . ] - dup, lit 1, exch, cons: x -> [1 x]
         // stack: x | x x | x 1 | 1 x | [1 x]
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[
             (Op::Dup, 0),
             (Op::Lit, 1),
             (Op::Exch, 0),
             (Op::Cons, 0),
         ]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(5));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
         let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(1));
@@ -286,13 +287,13 @@ mod tests {
     #[test]
     fn test_let() {
         // [ 1 .] - dup, lit 1, let: x -> [1 x]
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[
             (Op::Dup, 0),
             (Op::Lit, 1),
             (Op::Let, 0),
         ]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(5));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(5));
         let result = vm.run().unwrap();
         let (car, cdr) = arena.get_cell(result.arena_index().unwrap()).unwrap();
         assert_eq!(car.as_immediate(), Some(1));
@@ -302,50 +303,50 @@ mod tests {
     #[test]
     fn test_read_cell() {
         // /2 - get car
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let cell = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         let program = code(&[(Op::Read, 2)]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::from_arena(cell));
+        let mut vm = Vm::new(&arena, &program, Noun::from_arena(cell));
         assert_eq!(vm.run().unwrap(), Noun::imm(1));
     }
 
     #[test]
     fn test_cellp_cell() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let cell = arena.alloc_cell(Noun::imm(1), Noun::imm(2));
         let program = code(&[(Op::CellP, 0)]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::from_arena(cell));
+        let mut vm = Vm::new(&arena, &program, Noun::from_arena(cell));
         assert_eq!(vm.run().unwrap(), Noun::YES); // 0 = yes, is cell
     }
 
     #[test]
     fn test_cellp_atom() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[(Op::CellP, 0)]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(42));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(42));
         assert_eq!(vm.run().unwrap(), Noun::NO); // 1 = no, not cell
     }
 
     #[test]
     fn test_eql_same() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[
             (Op::Dup, 0),
             (Op::Eql, 0),
         ]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(42));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(42));
         assert_eq!(vm.run().unwrap(), Noun::YES);
     }
 
     #[test]
     fn test_eql_diff() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[
             (Op::Dup, 0),
             (Op::Lit, 99),
             (Op::Eql, 0),
         ]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(42));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(42));
         assert_eq!(vm.run().unwrap(), Noun::NO);
     }
 
@@ -354,7 +355,7 @@ mod tests {
         // subject=99, [ [ 0 ]?{ 't }{ 'f } ]
         // dup, dup, lit 0, if(skip 2 on false), lit 't', then(skip 1), lit 'f'
         // When cond=0 (true): fall through to 't'
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[
             (Op::Dup, 0),   // 99 99
             (Op::Lit, 0),   // 99 0 (true)
@@ -363,14 +364,14 @@ mod tests {
             (Op::Then, 1),  // skip else
             (Op::Lit, 102), // 'f'
         ]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(99));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(99));
         assert_eq!(vm.run().unwrap(), Noun::imm(116)); // 't'
     }
 
     #[test]
     fn test_if_false() {
         // Same but with cond=1 (false)
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[
             (Op::Dup, 0),   // 99 99
             (Op::Lit, 1),   // 99 1 (false)
@@ -379,27 +380,27 @@ mod tests {
             (Op::Then, 1),  // skip else - skipped
             (Op::Lit, 102), // 'f'
         ]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(99));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(99));
         assert_eq!(vm.run().unwrap(), Noun::imm(102)); // 'f'
     }
 
     #[test]
     fn test_then() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[
             (Op::Then, 1),  // skip 1
             (Op::Lit, 42),  // skipped
             (Op::Lit, 99),
         ]);
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(0));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(0));
         assert_eq!(vm.run().unwrap(), Noun::imm(99));
     }
 
     #[test]
     fn test_crash() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let program = code(&[(Op::Call, 0)]); // !0 = crash
-        let mut vm = Vm::new(&mut arena, &program, Noun::imm(0));
+        let mut vm = Vm::new(&arena, &program, Noun::imm(0));
         assert_eq!(vm.run(), Err(VmError::Crash));
     }
 }

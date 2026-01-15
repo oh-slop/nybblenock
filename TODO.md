@@ -16,8 +16,9 @@
 - [x] Update `is_cell` to check page type
 - [x] Implement indirect atom allocation
 - [x] Add tests for indirect atoms
+- [x] Test `'ABCD' ^?` returns `1` (4-byte atoms work, still atoms)
 
-**Remaining:** Large atom *literals* (>28 bits) need special handling since simple encoding only has 28-bit immediates. Currently 4+ char strings overflow.
+**Remaining:** Large atom *literals* (>4 bytes / >32 bits) need assembler support to allocate indirect atoms. Currently 5+ char strings fail at assembly time.
 
 **Future work (SPEC.md):** Use demand-zeroed anonymous mmap for the 4MB arena so it's just virtual memory until touched.
 

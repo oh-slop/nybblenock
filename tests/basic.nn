@@ -104,3 +104,8 @@
 0
 'ABCD'
 1145258561
+
+# 4-byte string is still an atom, ^? returns 1
+0
+'ABCD' ^?
+1

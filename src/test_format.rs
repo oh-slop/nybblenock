@@ -9,9 +9,8 @@
 
 use crate::arena::Arena;
 use crate::asm;
-use crate::noun::Noun;
 use crate::parse;
-use crate::vm::{Vm, VmError};
+use crate::vm::Vm;
 
 #[derive(Debug)]
 pub struct TestCase {
@@ -30,7 +29,7 @@ pub enum Expected {
 /// Parse test file into test cases.
 pub fn parse_tests(content: &str) -> Vec<TestCase> {
     let mut tests = Vec::new();
-    let mut lines: Vec<(usize, &str)> = content
+    let lines: Vec<(usize, &str)> = content
         .lines()
         .enumerate()
         .map(|(i, l)| (i + 1, l))

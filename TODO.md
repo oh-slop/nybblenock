@@ -132,15 +132,12 @@ Basic implementation exists but hint stack not properly managed.
 
 ### 10. Rust edition upgrade
 
-Currently on Rust 1.75.0 (Dec 2023), edition 2021. Edition 2024 unavailable.
+~~Currently on Rust 1.75.0 (Dec 2023), edition 2021. Edition 2024 unavailable.~~
 
-```
-cargo 1.75.0
-rustc 1.75.0 (82e1608df 2023-12-21)
-```
+**DONE:** Upgraded to Rust 1.92.0, edition 2024.
 
-- [ ] Upgrade rustc when newer version available
-- [ ] Switch to `edition = "2024"` in Cargo.toml
+- [x] Upgrade rustc when newer version available
+- [x] Switch to `edition = "2024"` in Cargo.toml
 
 ### 11. Performance
 

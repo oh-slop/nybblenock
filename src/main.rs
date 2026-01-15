@@ -75,7 +75,6 @@ fn repl() -> ExitCode {
     use nybblenock::asm::assemble;
     use nybblenock::parse::{parse, pretty};
     use nybblenock::vm::Vm;
-    use nybblenock::noun::Noun;
     
     let stdin = io::stdin();
     let mut stdout = io::stdout();
